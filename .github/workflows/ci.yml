@@ -8,10 +8,9 @@ jobs:
         with: {fetch-depth: 0}
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
-      - run: pip install pytest gitleaks 2>/dev/null || pip install pytest
+      - run: pip install pytest
       - run: pytest tests/ -q
-      - name: 시크릿 스캔 (gitleaks)
+      - name: 시크릿 스캔 (gitleaks — 폐쇄형: 유출·스캔 실패 모두 CI 실패)
         run: |
-          curl -sL https://github.com/gitleaks/gitleaks/releases/download/v8.18.4/gitleaks_8.18.4_linux_x64.tar.gz | tar xz
-          ./gitleaks detect --source . --no-git || true
-# 참고: gitleaks 설치가 제한되면 pre-commit이나 별도 액션으로 대체 — 실패해도 CI가 깨지지 않는 임시 완화 (P0에서 경고→차단으로 강화)
+          curl -sSL --fail https://github.com/gitleaks/gitleaks/releases/download/v8.18.4/gitleaks_8.18.4_linux_x64.tar.gz | tar xz
+          ./gitleaks detect --source . --no-banner --redact --exit-code 1
