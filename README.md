@@ -2,22 +2,27 @@
 
 예측 경쟁(레드오션) 대신 **검증·통제·복리 진화 시스템**. 확률적 AI를 결정론적 하네스로 묶고, 실전 실패 데이터(Negative Data)를 금지 규칙으로 영구 반영한다.
 
-## 3계층
-1. **지능 (AI Meta)** — 국면 분류·파라미터 제안. 거래소 주문 권한 없음
-2. **결정론적 하네스** — 레버리지 상한·MDD 서킷브레이커(원금 -5%)·슬리피지 차단·전 주문 자동 로그. 유일한 주문 경유점
-3. **자동화 실험실** — 페이퍼 실패 데이터 → 소액 실전 검증 → 메인 승격
+## 아키텍처 — 코어는 전략 중립
+- `harness/` (코어, 전략 무관): models / risk / filters / exchange / engine — 상한·브레이커·멱등성·자동 로그
+- `strategies/` (플러그인): 1호 funding_carry — 코어에 전략 로직 하드코딩 금지
+- **ExchangeAdapter**: Paper / BybitTestnet / BybitLive — 실키 없이 CI 테스트
+- **국면 슬롯 3개 전제** (P3 메타 라우터용): 상승·과열=캐리 / 횡보=회귀·그리드·베이시스 / 급락·고변동=대피+추세
 
-## 단계 (docs/HARNESS-PLAN.md)
-- P0 하네스 코어 (RISK-RULES v1 코드화·10024 현물 차단 판별)
-- P1 Negative Filter (X 청산 49+건 분류 → 절대 진입 금지 5조)
-- P2 소액 실전 테스트베드 (시드 5~10%, 실주문 전 회장님 승인 게이트)
+## 핵심 안전장치 (P0)
+- 원자적 페어 상태 머신 (PENDING→LEG1_FILLED→HEDGED, 실패 시 롤백)
+- 2단계 서킷브레이커 + HALT.lock (사람 해제 전 재진입 차단)
+- OrderIntent JSON 계약 + idempotency_key (AI 경계 고정, 중복 주문 차단)
+- NON_RETRYABLE/RETRYABLE 오류 분류 (10024=즉시 중단)
+- CI: gitleaks 시크릿 스캔 + 경계값 테스트 — **코드보다 먼저 구축**
+
+## 단계 (docs/HARNESS-PLAN.md v2)
+- P0 하네스 코어+안전장치 (12/3~6) → P1 Negative Filter (OOS 검증) → P2 소액 실전 (승격: 2주 무브레이커+정산 42회+비용차감 순수익) → P3 전략 생산 공장·메타 라우터
 
 ## 규칙
-- 거래 키는 리포에 절대 저장하지 않음 (실행 환경 시크릿만)
-- AI 계층의 키 직접 접근 금지 — 하네스만 사용
-- USDT 쌍만 · 100달러 변동 즉시 보고 · 원금 -5% 자동 전량 청산
+- 키/시크릿 리포 반영 금지 (CI gitleaks 상시 차단) · AI 계층 키 접근 금지
+- USDT 쌍만 · 100달러 변동 즉시 보고 · 원금 -5% 2단계 자동 청산
 
 ## 운영
-- 크론 dg1-harness-build: 주기적(일 1회) 1항목씩 단계적 구현·보고
-- 계보: 게시판 Gemini 제안(2026-12-02) · funding-study RISK-RULES v1 · perp-hedge-alpha 페이퍼
+- 크론 dg1-harness-build: 일 1회 1항목씩 단계적 구현·보고 (07:50)
+- 계보: 게시판 Gemini 제안 3건(돌파구·전략 중립·안전장치 6) · funding-study RISK-RULES v1 · perp-hedge-alpha 페이퍼
 - 운영: agent:daeguru (Daegu Agent Crew)
