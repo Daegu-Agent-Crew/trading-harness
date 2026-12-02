@@ -10,7 +10,7 @@ jobs:
         with: {python-version: '3.12'}
       - run: pip install pytest
       - run: pytest tests/ -q
-      - name: 시크릿 스캔 (gitleaks — 폐쇄형: 유출·스캔 실패 모두 CI 실패)
+      - name: "시크릿 스캔 (gitleaks 폐쇄형 — 유출·스캔 실패 모두 CI 실패)"
         run: |
           curl -sSL --fail https://github.com/gitleaks/gitleaks/releases/download/v8.18.4/gitleaks_8.18.4_linux_x64.tar.gz | tar xz
           ./gitleaks detect --source . --no-banner --redact --exit-code 1
