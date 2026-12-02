@@ -15,7 +15,7 @@
 - **국면 슬롯 3개 전제**: 과열·상승장=펀딩 캐리 / 횡보·박스=평균회귀·그리드·베이시스 / 급락·고변동=스테이블 대피+추세·역펀딩
 
 ## P0 — 하네스 코어 + 안전장치 6가지 (12/3~12/6)
-- [ ] 모듈 스캐폴드: models.py / risk.py / filters.py / exchange.py / engine.py + strategies/funding_carry/
+- [x] 모듈 스캐폴드: models.py / risk.py / filters.py / exchange.py / engine.py + strategies/funding_carry/
 - [ ] **CI 선구축**: ci.yml — gitleaks 시크릿 스캔 + pytest 경계값 테스트(-5% 트리거, 심볼 20% 상한, 비-USDT 거부, 중복 주문 차단)
 - [ ] OrderIntent JSON 계약: strategy_id, symbol, side, notional_usd, max_slippage_bps, expires_at, idempotency_key — AI 계층 경계 고정
 - [ ] 멱등성: idempotency_key → client_order_id 매핑 (Double-fill 차단)
