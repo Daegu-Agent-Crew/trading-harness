@@ -18,7 +18,7 @@
 - [x] 모듈 스캐폴드: models.py / risk.py / filters.py / exchange.py / engine.py + strategies/funding_carry/
 - [x] **CI 선구축**: ci.yml — gitleaks 시크릿 스캔 + pytest 경계값 테스트(-5% 트리거, 심볼 20% 상한, 비-USDT 거부, 중복 주문 차단)
 - [x] OrderIntent JSON 계약: strategy_id, symbol, side, notional_usd, max_slippage_bps, expires_at, idempotency_key — AI 계층 경계 고정
-- [ ] 멱등성: idempotency_key → client_order_id 매핑 (Double-fill 차단)
+- [x] 멱등성: idempotency_key → client_order_id 매핑 (Double-fill 차단)
 - [ ] **원자적 페어 상태 머신**: PENDING → LEG1_FILLED → HEDGED, 2차 레그 실패 시 즉시 롤백 (10024 사고 방지)
 - [ ] **2단계 서킷브레이커**: 1단계(진입 동결+Reduce-Only 분할 지정가 청산) → 2단계(시간 초과 시 비상 시장가) + **HALT.lock** — 사람 수동 해제 전 크론 재진입 차단
 - [ ] 오류 분류: NON_RETRYABLE(10024 등 규제 오류=즉시 중단·알림) vs RETRYABLE(타임아웃=백오프 재시도)
