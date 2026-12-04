@@ -9,7 +9,7 @@
 4. Negative Data 폐쇄 루프: 손실 원인 자동 태깅 → 금지 규칙 영구 반영
 
 ## 아키텍처 — 코어는 전략 중립 (게시판 제안 반영)
-- **harness/ 코어 (전략 무관)**: models / risk / filters / exchange / engine — 계좌·심볼 상한, 레버리지, 원금 -5% MDD, 슬리피지·API 지연 차단, 멱등성, 자동 로그
+- **harness/ 코어 (전략 무관, **레버리지 상한 3배 — 2026-12-05 회장님 확정**)**: models / risk / filters / exchange / engine — 계좌·심볼 상한, 레버리지, 원금 -5% MDD, 슬리피지·API 지연 차단, 멱등성, 자동 로그
 - **strategies/ 플러그인**: 1호 = funding_carry/ (지속성 필터·양수 펀딩 7일 평균 중지·현물/선물 페어 실행) — 코어에 펀딩비 로직 하드코딩 금지
 - **ExchangeAdapter 분리**: Paper / BybitTestnet / BybitLive — 실키 없이 CI 단위 테스트
 - **국면 슬롯 3개 전제**: 과열·상승장=펀딩 캐리 / 횡보·박스=평균회귀·그리드·베이시스 / 급락·고변동=스테이블 대피+추세·역펀딩
