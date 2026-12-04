@@ -6,7 +6,8 @@ OrderIntent: AI·전략 계층이 주문을 제안할 수 있는 유일한 형�
 - 실행 가능 여부(만료·리스크·멱등) 판정은 engine 담당 — models 는 형식·값 경계만
 
 PairState: PENDING -> LEG1_FILLED -> HEDGED 원자적 페어 상태 머신의 상태 정의.
-전이 강제·롤백 실행은 engine/exchange 담당 (P0-5).
+종착역: HEDGED(헤지 완료) / ROLLED_BACK(2차 실패 후 청산) / ABORTED(1차 미체결 중단).
+전이 강제·롤백 실행은 pair.py·engine/exchange 담당 (P0-5).
 """
 from __future__ import annotations
 
@@ -47,6 +48,7 @@ class PairState(str, Enum):
     LEG1_FILLED = "LEG1_FILLED"
     HEDGED = "HEDGED"
     ROLLED_BACK = "ROLLED_BACK"
+    ABORTED = "ABORTED"
 
 
 def is_usdt_pair(symbol: str) -> bool:

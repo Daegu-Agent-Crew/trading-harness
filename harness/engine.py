@@ -3,12 +3,14 @@
 AI·전략 계층은 OrderIntent 만 제안할 수 있다. engine 이 검증(계약·필터·리스크·멱등)을
 전부 통과시킨 뒤에만 exchange 어댑터로 실행을 넘긴다. 전 주문 자동 로그 태깅.
 
-현재(P0-4 단계): 멱등성 2계층 — 메모리 1차 게이트(IdempotencyGuard)와
+현재(P0-5 완료): 멱등성 2계층 — 메모리 1차 게이트(IdempotencyGuard)와
 영속 예약 게이트(SubmissionGate)가 idempotency_key → client_order_id 를 수여한다.
 신규 예약(is_new=True)만 송신 권한, 재제출은 기존 ID 로 거래소 조정(reconcile)
 경로만 허용 — Double-fill 차단.
-확장 예정: P0-5 페어 상태 머신·롤백 / P0-6 2단계 브레이커 실행·HALT.lock /
-어댑터 연결은 exchange.py 완성 시.
+P0-5 원자적 페어 상태 머신(PENDING→LEG1_FILLED→HEDGED·즉시 롤백)은
+harness/pair.py 의 PairExecutor 로 구성한다.
+확장 예정: P0-6 2단계 브레이커 실행·HALT.lock / P0-7 오류 분류·라이브
+어댑터(BybitTestnet·BybitLive) 연결은 exchange.py 담당.
 """
 from __future__ import annotations
 
