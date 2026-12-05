@@ -32,6 +32,11 @@
 - [ ] Partial Fill 동기화: leg2·롤백 수량을 요청량이 아닌 leg1_fill.filled_qty(체결 금액) 기준 보정 — 역방향 노출 방지
 - [ ] Cancel-Confirm 루프: order_status를 FILLED/PARTIALLY_FILLED/OPEN/CANCELED/REJECTED 5분류로. OPEN 잔존 시 cancel 응답 확인 후에만 ABORTED/롤백 확정(reconcile)
 
+### P1 설계 확정 (유자 제안 2026-12-05 반영)
+- [ ] filters.py 반환 계약: bool 대신 FilterDecision(allowed, rule_id, reason) — blocked_count 자동 집계
+- [ ] shadow_outcome: 거절(allowed=False)한 OrderIntent를 Paper 로그와 매칭해 '거절 안 했을 때 가상 손익' 기록
+- [ ] OOS 게이트: review_after 도래 시 shadow_outcome 누적 순수익 양수 + 손실 방어 비율 미달 룰은 자동 비활성화
+
 ## P1 — Negative Filter (12/6~12/10)
 - [ ] X 청산 49+건 분류·태깅 → negative-filters.json (rule_id, source_trades, blocked_count, shadow_outcome, review_after 필드 — 과적합 추적)
 - [ ] P1 백테스트: In-Sample + Out-of-Sample 구간 이중 검증
