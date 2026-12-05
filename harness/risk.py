@@ -5,7 +5,7 @@
 
 - 심볼당 비중 상한 20% (equity 대비 기존 노출 + 신규 주문)
 - 원금 -5% 도달 -> 서킷브레이커 트리거 (1단계: 진입 동결 + Reduce-Only 분할 지정가,
-  2단계: 시간 초과 시 비상 시장가 + HALT.lock — 상태 추적·실행은 engine, P0-6)
+  2단계: 시간 초과 시 비상 시장가 + HALT.lock — 상태 추적·실행은 breaker.py, P0-6 완료)
 - 레버리지 상한 3배
 """
 from __future__ import annotations

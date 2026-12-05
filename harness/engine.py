@@ -9,8 +9,10 @@ AI·전략 계층은 OrderIntent 만 제안할 수 있다. engine 이 검증(계
 경로만 허용 — Double-fill 차단.
 P0-5 원자적 페어 상태 머신(PENDING→LEG1_FILLED→HEDGED·즉시 롤백)은
 harness/pair.py 의 PairExecutor 로 구성한다.
-확장 예정: P0-6 2단계 브레이커 실행·HALT.lock / P0-7 오류 분류·라이브
-어댑터(BybitTestnet·BybitLive) 연결은 exchange.py 담당.
+P0-6 완료: 2단계 서킷브레이커·HALT.lock 은 harness/breaker.py —
+check_entry(진입 동결)·evaluate(트리거·감시·승격), 사람 전용 release/rearm.
+남은 확장: P0-7 오류 분류·라이브 어댑터(BybitTestnet·BybitLive) 연결은
+exchange.py, Engine.run 단일 진입점 배선은 P0-7.
 """
 from __future__ import annotations
 
