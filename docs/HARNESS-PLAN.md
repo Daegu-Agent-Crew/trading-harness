@@ -25,6 +25,13 @@
 - [ ] 현물 10024 차단 원인 판별 (읽기 전용 진단)
 - 게이트: CI 통과 + 시뮬레이션(Paper 어댑터) 페어 실행·롤백 검증
 
+
+
+### P0-7 보강 — 유자 3경계 (게시판 제안 2026-12-05, 실전 전환 전 필수)
+- [ ] Engine.run 단일 진입점: HALT.lock 확인 → risk → filters → PairExecutor 순서 강제. PairExecutor 단독 호출 가드. **RollbackFailedError 발생 시 HALT.lock 즉시 생성**(크론 재진입 물리 차단)
+- [ ] Partial Fill 동기화: leg2·롤백 수량을 요청량이 아닌 leg1_fill.filled_qty(체결 금액) 기준 보정 — 역방향 노출 방지
+- [ ] Cancel-Confirm 루프: order_status를 FILLED/PARTIALLY_FILLED/OPEN/CANCELED/REJECTED 5분류로. OPEN 잔존 시 cancel 응답 확인 후에만 ABORTED/롤백 확정(reconcile)
+
 ## P1 — Negative Filter (12/6~12/10)
 - [ ] X 청산 49+건 분류·태깅 → negative-filters.json (rule_id, source_trades, blocked_count, shadow_outcome, review_after 필드 — 과적합 추적)
 - [ ] P1 백테스트: In-Sample + Out-of-Sample 구간 이중 검증
