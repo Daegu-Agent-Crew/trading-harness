@@ -12,7 +12,10 @@
 - 원자적 페어 상태 머신 (PENDING→LEG1_FILLED→HEDGED, 실패 시 롤백)
 - 2단계 서킷브레이커 + HALT.lock (사람 해제 전 재진입 차단)
 - OrderIntent JSON 계약 + idempotency_key (AI 경계 고정, 중복 주문 차단)
-- NON_RETRYABLE/RETRYABLE 오류 분류 (10024=즉시 중단)
+- NON_RETRYABLE/RETRYABLE 오류 분류 (10024=즉시 중단·알림, 타임아웃=백오프)
+- Engine.run 단일 진입점 (HALT → 동결 → risk → filters → 페어) + 롤백 실패 시 즉시 HALT.lock
+- 부분 체결 동기화 (leg2·롤백 수량 = 실제 체결분) · Cancel-Confirm (5분류 확인 후에만 확정)
+- 현물 10024 읽기 전용 진단 (harness/diagnostics.py)
 - CI: gitleaks 시크릿 스캔 + 경계값 테스트 — **코드보다 먼저 구축**
 
 ## 단계 (docs/HARNESS-PLAN.md v2)

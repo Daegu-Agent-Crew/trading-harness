@@ -21,21 +21,32 @@
 - [x] 멱등성: idempotency_key → client_order_id 매핑 (Double-fill 차단)
 - [x] **원자적 페어 상태 머신**: PENDING → LEG1_FILLED → HEDGED, 2차 레그 실패 시 즉시 롤백 (10024 사고 방지)
 - [x] **2단계 서킷브레이커**: 1단계(진입 동결+Reduce-Only 분할 지정가 청산) → 2단계(시간 초과 시 비상 시장가) + **HALT.lock** — 사람 수동 해제 전 크론 재진입 차단 (harness/breaker.py — ARMED→STAGE1→SETTLED/STAGE2 CAS 상태머신, HALT.lock O_EXCL 원자 생성·첫 사유 불변, release/rearm 사람 전용)
-- [ ] 오류 분류: NON_RETRYABLE(10024 등 규제 오류=즉시 중단·알림) vs RETRYABLE(타임아웃=백오프 재시도)
-- [ ] 현물 10024 차단 원인 판별 (읽기 전용 진단)
+- [x] 오류 분류: NON_RETRYABLE(10024 등 규제 오류=즉시 중단·알림) vs RETRYABLE(타임아웃=백오프 재시도) — `harness/errors.py`: `classify_error`(우선순위 retCode→메시지→hint→기본 NON), `RetryPolicy`(지수 백오프·예산), `ErrorEvent`(알림 단위). `AdapterError`가 code·error_class를 싣고, `PairExecutor`는 RETRYABLE만 재시도하고 NON은 1회 실패로 중단·알림한다.
+- [x] 현물 10024 차단 원인 판별 (읽기 전용 진단) — `harness/diagnostics.py`: 응답 message + 상품 규칙/계정 스냅샷(수량 하한·step·명목 하한·tick·잔고·지역·API 권한·계정 모드)으로 원인 후보를 우선순위 판정. 송신·취소 함수 없음, 입력 frozen, 네트워크 없음. 근거가 없으면 UNKNOWN + 추가 수집 항목.
 - 게이트: CI 통과 + 시뮬레이션(Paper 어댑터) 페어 실행·롤백 검증
 
 
 
 ### P0-7 보강 — 유자 3경계 (게시판 제안 2026-12-05, 실전 전환 전 필수)
-- [ ] Engine.run 단일 진입점: HALT.lock 확인 → risk → filters → PairExecutor 순서 강제. PairExecutor 단독 호출 가드. **RollbackFailedError 발생 시 HALT.lock 즉시 생성**(크론 재진입 물리 차단)
-- [ ] Partial Fill 동기화: leg2·롤백 수량을 요청량이 아닌 leg1_fill.filled_qty(체결 금액) 기준 보정 — 역방향 노출 방지
-- [ ] Cancel-Confirm 루프: order_status를 FILLED/PARTIALLY_FILLED/OPEN/CANCELED/REJECTED 5분류로. OPEN 잔존 시 cancel 응답 확인 후에만 ABORTED/롤백 확정(reconcile)
+- [x] Engine.run 단일 진입점: HALT.lock 확인 → risk → filters → PairExecutor 순서 강제. PairExecutor 단독 호출 가드. **RollbackFailedError 발생 시 HALT.lock 즉시 생성**(크론 재진입 물리 차단)
+  - `harness/engine.py` `Engine`/`AccountState`/`EngineResult`: 게이트 순서 코드 고정(1 HALT.lock → 2 breaker.check_entry → 3 risk 레버리지·심볼 20% → 4 filters → 5 PairExecutor). 거절은 `rejected_by`/`rule_id`로 반환되고 예약·송신 0건.
+  - `PairExecutor(require_admission=True)` 기본 — Engine이 발급하는 1회용 `AdmissionToken`(페어 스펙 해시에 묶임) 없이는 `EngineEntrypointRequiredError`. 상태 머신 하위 테스트만 `require_admission=False`.
+  - `RollbackFailedError` → `HALT.lock`(reason `rollback_failed`, details pair_id) 생성 후 재상향. `CancelUnconfirmedError`(취소 확정 실패)도 같은 방식으로 HALT — 살아 있을 수 있는 주문 위 재진입 차단.
+- [x] Partial Fill 동기화: leg2·롤백 수량을 요청량이 아닌 leg1_fill.filled_qty(체결 금액) 기준 보정 — 역방향 노출 방지
+  - `pair.synced_notional` = min(요청량, 1차 체결분), 보정 leg2는 결정론적 `:pf` 키(길이 초과 시 해시). 롤백 수량 = 실제 노출(leg1 체결분 − leg2 체결분). 1e-9 이내 잔차는 완전 헤지로 판정.
+- [x] Cancel-Confirm 루프: order_status를 FILLED/PARTIALLY_FILLED/OPEN/CANCELED/REJECTED 5분류로. OPEN 잔존 시 cancel 응답 확인 후에만 ABORTED/롤백 확정(reconcile)
+  - `exchange.OrderState`·`OrderReport`·`CancelAck` + `PaperAdapter` 행동 주입(open/partial_fill/stubborn_cancel/reject_cancel/rejected). `PairExecutor._cancel_confirm`은 취소 요청 후 CANCELED/FILLED를 재조회로 확인해야만 전이하고, 미확인 시 `CancelUnconfirmedError`로 상태 불변.
+  - 롤백 부분 체결·미체결 취소는 `RollbackFailedError`(LEG1_FILLED 유지) — 조용한 종결 금지.
 
 ### P1 설계 확정 (유자 제안 2026-12-05 반영)
-- [ ] filters.py 반환 계약: bool 대신 FilterDecision(allowed, rule_id, reason) — blocked_count 자동 집계
+- [ ] filters.py 반환 계약: bool 대신 FilterDecision(allowed, rule_id, reason) — blocked_count 자동 집계 (P0-7 배선용 `FilterDecision`/`FilterChain`/`AllowAllFilter`는 선반영, 집계·negative-filters.json은 P1)
 - [ ] shadow_outcome: 거절(allowed=False)한 OrderIntent를 Paper 로그와 매칭해 '거절 안 했을 때 가상 손익' 기록
 - [ ] OOS 게이트: review_after 도래 시 shadow_outcome 누적 순수익 양수 + 손실 방어 비율 미달 룰은 자동 비활성화
+
+### P0 잔여·P0-7 로컬 검증 (2026-12-07)
+- `python3 -m pytest tests/ -q` → **233 passed** (기존 110 + 신규 123, 실패 0)
+- 신규 테스트: test_error_classification 32 · test_spot_10024_diagnosis 35 · test_engine_entrypoint 26 · test_partial_fill_sync 16 · test_cancel_confirm 14
+- 회귀 없음: P0-1~P0-6 기존 110건 그대로 통과(상태 머신 하위 테스트만 `require_admission=False`로 통행증 요구 해제)
 
 ## P1 — Negative Filter (12/6~12/10)
 - [ ] X 청산 49+건 분류·태깅 → negative-filters.json (rule_id, source_trades, blocked_count, shadow_outcome, review_after 필드 — 과적합 추적)
