@@ -39,7 +39,9 @@
   - 롤백 부분 체결·미체결 취소는 `RollbackFailedError`(LEG1_FILLED 유지) — 조용한 종결 금지.
 
 ### P1 설계 확정 (유자 제안 2026-12-05 반영)
-- [ ] filters.py 반환 계약: bool 대신 FilterDecision(allowed, rule_id, reason) — blocked_count 자동 집계 (P0-7 배선용 `FilterDecision`/`FilterChain`/`AllowAllFilter`는 선반영, 집계·negative-filters.json은 P1)
+- [x] filters.py 반환 계약: bool 대신 FilterDecision(allowed, rule_id, reason) — blocked_count 자동 집계 (P0-7 배선용 `FilterDecision`/`FilterChain`/`AllowAllFilter`는 선반영, 집계·negative-filters.json은 P1)
+  - `harness/filters.py` `BlockedLedger`: (rule_id, idempotency_key) 단위 1회 영속 카운트 — 재제출·재시작 중복 미카운트, 첫 차단 시각 불변, 같은 키 다른 payload 는 닫힘 실패. `counts()`/`blocked_count()`가 negative-filters.json blocked_count·review_after 의 진실 원본, `rejections()`가 shadow_outcome 매칭용 인텐트 스냅샷 제공.
+  - `harness/engine.py` 배선: 필터 게이트 거절 시 자동 record_rejection — 원장 쓰기 실패 전파(닫힘 실패), 예약·송신 0건 불변. 로컬 게이트 `python3 -m pytest tests/ -q` → **260 passed**(기존 233 + 신규 27: 원장 20 · 엔진 배선 7).
 - [ ] shadow_outcome: 거절(allowed=False)한 OrderIntent를 Paper 로그와 매칭해 '거절 안 했을 때 가상 손익' 기록
 - [ ] OOS 게이트: review_after 도래 시 shadow_outcome 누적 순수익 양수 + 손실 방어 비율 미달 룰은 자동 비활성화
 
