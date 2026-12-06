@@ -550,6 +550,11 @@ class CircuitBreaker:
 
     # -- 공개 API ---------------------------------------------------------
 
+    @property
+    def halt(self) -> HaltLock:
+        """공유 HALT.lock — Engine 이 같은 파일을 게이트 1단계로 검사한다."""
+        return self._halt
+
     def snapshot(self) -> BreakerSnapshot:
         stored = self._store.load()
         return stored if stored is not None else BreakerSnapshot(stage=BreakerStage.ARMED)
@@ -678,6 +683,8 @@ class CircuitBreaker:
             fill = self._adapter.order_status(client_order_id)
             if fill is None:
                 return None  # 모호한 송신 — 재송신 아닌 조정(reconcile)만 허용
+        if fill.filled_qty <= 0.0:
+            return None  # 접수만 된 미체결 — 체결로 기록하지 않는다
         snap.fills[order.idempotency_key] = fill.to_json()
         self._store.save(snap)
         return fill
