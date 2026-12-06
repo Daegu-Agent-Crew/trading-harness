@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable, Mapping
 
 from harness.errors import ErrorClass, ErrorEvent
-from harness.filters import AllowAllFilter, FilterDecision
+from harness.filters import AllowAllFilter, BlockedLedger, FilterDecision
 from harness.idempotency import DurableIntentStore, Reservation
 from harness.models import OrderIntent, is_usdt_pair
 from harness.risk import MAX_LEVERAGE, SYMBOL_WEIGHT_CAP, leverage_violation, symbol_weight_violation
@@ -165,7 +165,9 @@ class Engine:
     - HALT.lock 존재: HaltLockError (물리 차단이 진입 첫 단계)
     - 브레이커 STAGE1/2/SETTLED: EntryFrozenError
     - 리스크 위반: EngineResult(status="rejected", rejected_by="risk") — 예약·송신 0건
-    - 필터 거절: EngineResult(status="rejected", rejected_by="filter") — 예약·송신 0건
+    - 필터 거절: EngineResult(status="rejected", rejected_by="filter") — 예약·송신 0건.
+      blocked_ledger 를 달았으면 rule_id 가 (P1) 자동 카운트된다 — 원장 쓰기
+      실패는 그대로 전파(조용한 미집계 금지, 닫힘 실패).
     - RollbackFailedError: HALT.lock 즉시 생성 후 재상향 (P0-7 필수 경계)
     - CancelUnconfirmedError: 살아 있을 수 있는 주문 — HALT.lock 후 재상향(닫힘 실패)
     """
@@ -180,6 +182,7 @@ class Engine:
         symbol_cap: float = SYMBOL_WEIGHT_CAP,
         max_leverage: float = MAX_LEVERAGE,
         alert: Callable[[ErrorEvent], None] | None = None,
+        blocked_ledger: BlockedLedger | None = None,
     ) -> None:
         from harness.breaker import CircuitBreaker, HaltLock
         from harness.pair import PairExecutor
@@ -196,6 +199,8 @@ class Engine:
             raise ValueError("engine_halt_must_match_breaker_halt")
         if filters is not None and not hasattr(filters, "decide"):
             raise TypeError("entry_filter_required")
+        if blocked_ledger is not None and not isinstance(blocked_ledger, BlockedLedger):
+            raise TypeError("blocked_ledger_required")
         cap = float(symbol_cap)
         if not 0.0 < cap <= 1.0:
             raise ValueError("engine_symbol_cap_out_of_range")
@@ -209,6 +214,7 @@ class Engine:
         self._symbol_cap = cap
         self._max_leverage = lev
         self._alert = alert
+        self._blocked_ledger = blocked_ledger
 
     # -- 공개 API ---------------------------------------------------------
 
@@ -245,6 +251,9 @@ class Engine:
             if not isinstance(decision, FilterDecision):
                 raise TypeError("filter_decision_required")
             if not decision.allowed:
+                if self._blocked_ledger is not None:
+                    # P1 blocked_count 자동 집계 — 실패는 전파(미집계 은폐 금지).
+                    self._blocked_ledger.record_rejection(decision, intent)
                 return EngineResult(
                     status="rejected",
                     rejected_by="filter",

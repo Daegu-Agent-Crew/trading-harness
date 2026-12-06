@@ -1,4 +1,4 @@
-"""P1 blocked_count 자동 집계 테스트 — BlockedLedger (+ Engine 배선은 2부).
+"""P1 blocked_count 자동 집계 테스트 — BlockedLedger + Engine 필터 게이트 배선.
 
 경계:
 1) 계약: allowed 판정 기록 거부, 비-FilterDecision/비-OrderIntent 거부,
@@ -9,22 +9,35 @@
 4) 영속: 인스턴스 재생성(재시작) 후에도 카운트·원본·중복 판정 유지
 5) 원본: payload 스냅샷 불변(호출자 변형 무관), OrderIntent 왕복,
    주입 시계의 결정론적 first_blocked_at
+6) Engine 배선: 필터 거절 시 rule_id 자동 카운트(예약·송신 0건),
+   실행 경로는 원장 0건, 원장 장애는 전파(닫힘 실패)
 """
+import sqlite3
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from harness.filters import BlockedLedger, BlockedRecord, FilterDecision
-from harness.models import OrderIntent
+from harness.breaker import CircuitBreaker, DurableBreakerStore, HaltLock
+from harness.engine import AccountState, Engine, EngineResult, SubmissionGate
+from harness.exchange import PaperAdapter
+from harness.filters import (
+    BlockedLedger,
+    BlockedRecord,
+    FilterChain,
+    FilterDecision,
+)
+from harness.idempotency import DurableIntentStore
+from harness.models import OrderIntent, PairState
+from harness.pair import DurablePairStore, PairExecutor, PairSpec, pair_id_for
 
 T0 = datetime(2026, 12, 7, 0, 0, 0, tzinfo=timezone.utc)
 
 
-def make_intent(key: str, notional: float = 100.0, **overrides) -> OrderIntent:
+def make_intent(key: str, side: str = "buy", notional: float = 100.0, **overrides) -> OrderIntent:
     base = dict(
         strategy_id="funding_carry",
         symbol="BTCUSDT",
-        side="buy",
+        side=side,
         notional_usd=notional,
         max_slippage_bps=50,
         expires_at="2026-12-31T00:00:00+00:00",
@@ -36,6 +49,90 @@ def make_intent(key: str, notional: float = 100.0, **overrides) -> OrderIntent:
 
 def deny(rule_id: str = "neg_rule_1", reason: str = "거절") -> FilterDecision:
     return FilterDecision(False, rule_id, reason)
+
+
+def make_pair(leg1_key: str = "bl-a", leg2_key: str = "bl-b") -> PairSpec:
+    return PairSpec(make_intent(leg1_key, "buy"), make_intent(leg2_key, "sell"))
+
+
+class DenyAll:
+    """전 거절 필터 — Engine 배선 검증용."""
+
+    def __init__(self, rule_id: str = "neg_engine_1"):
+        self._rule_id = rule_id
+
+    def decide(self, intent: OrderIntent) -> FilterDecision:
+        return FilterDecision(False, self._rule_id, "engine deny")
+
+
+class KeyedDenyFilter:
+    """특정 키만 거절 — leg2 차단 시나리오용."""
+
+    def __init__(self, deny_key: str, rule_id: str = "neg_leg2"):
+        self._deny_key = deny_key
+        self._rule_id = rule_id
+
+    def decide(self, intent: OrderIntent) -> FilterDecision:
+        if intent.idempotency_key == self._deny_key:
+            return FilterDecision(False, self._rule_id, "leg2 deny")
+        return FilterDecision(True, "keyed_allow")
+
+
+class FailingLedger(BlockedLedger):
+    """record_rejection 이 저장소 장애를 흉내낸다 — 전파(닫힘 실패) 검증용."""
+
+    def record_rejection(self, decision, intent):
+        raise sqlite3.OperationalError("ledger down")
+
+
+def make_stack(tmp_path, *, filters=None, ledger=None):
+    """Engine 필터 게이트 스택 — test_engine_entrypoint 와 같은 구성에 원장 추가."""
+    adapter = PaperAdapter()
+    path = tmp_path / "harness.db"
+    gate = SubmissionGate(DurableIntentStore(path, "paper"))
+    pairs = DurablePairStore(path, "paper")
+    events = []
+    executor = PairExecutor(
+        gate,
+        pairs,
+        adapter,
+        alert=events.append,
+        sleep=lambda _seconds: None,
+    )
+    store = DurableBreakerStore(path, "paper")
+    halt = HaltLock(tmp_path / "HALT.lock")
+    breaker = CircuitBreaker(gate=gate, adapter=adapter, store=store, halt=halt)
+    engine = Engine(
+        breaker=breaker,
+        pairs=executor,
+        halt=halt,
+        filters=filters if filters is not None else FilterChain([]),
+        alert=events.append,
+        blocked_ledger=ledger,
+    )
+    return {
+        "engine": engine,
+        "adapter": adapter,
+        "pairs": pairs,
+        "executor": executor,
+        "breaker": breaker,
+        "halt": halt,
+        "path": path,
+    }
+
+
+def account(**overrides) -> AccountState:
+    base = dict(equity_usd=10_000.0, exposure_usd={}, leverage=1.0)
+    base.update(overrides)
+    return AccountState(**base)
+
+
+def intent_rows(path) -> int:
+    db = sqlite3.connect(str(path))
+    try:
+        return db.execute("SELECT COUNT(*) FROM intents").fetchone()[0]
+    finally:
+        db.close()
 
 
 class TestLedgerContract:
@@ -220,3 +317,88 @@ class TestRejectionRecords:
 
         every = ledger.rejections()
         assert [r.rule_id for r in every] == ["neg_1", "neg_1", "neg_2"]
+
+
+class TestEngineWiring:
+    def test_filter_rejection_auto_counts(self, tmp_path):
+        ledger = BlockedLedger(tmp_path / "ledger.db", "paper")
+        stack = make_stack(tmp_path, filters=FilterChain([DenyAll("neg_engine_1")]), ledger=ledger)
+        spec = make_pair("bl-w-a", "bl-w-b")
+
+        result = stack["engine"].run(spec, account())
+
+        assert result.executed is False
+        assert result.rejected_by == "filter"
+        assert result.rule_id == "neg_engine_1"
+        assert ledger.blocked_count("neg_engine_1") == 1
+        assert stack["adapter"].submitted_order_ids == ()
+        assert intent_rows(stack["path"]) == 0
+
+    def test_rerun_same_spec_not_recounted(self, tmp_path):
+        ledger = BlockedLedger(tmp_path / "ledger.db", "paper")
+        stack = make_stack(tmp_path, filters=FilterChain([DenyAll()]), ledger=ledger)
+        spec = make_pair("bl-r-a", "bl-r-b")
+
+        stack["engine"].run(spec, account())
+        second = stack["engine"].run(spec, account())
+
+        assert second.executed is False
+        assert ledger.counts() == {"neg_engine_1": 1}
+
+    def test_new_spec_increments_count(self, tmp_path):
+        ledger = BlockedLedger(tmp_path / "ledger.db", "paper")
+        stack = make_stack(tmp_path, filters=FilterChain([DenyAll()]), ledger=ledger)
+
+        stack["engine"].run(make_pair("bl-n-a", "bl-n-b"), account())
+        stack["engine"].run(make_pair("bl-n-c", "bl-n-d"), account())
+
+        assert ledger.blocked_count("neg_engine_1") == 2
+
+    def test_executed_path_keeps_ledger_empty(self, tmp_path):
+        ledger = BlockedLedger(tmp_path / "ledger.db", "paper")
+        stack = make_stack(tmp_path, ledger=ledger)
+        spec = make_pair("bl-e-a", "bl-e-b")
+
+        result = stack["engine"].run(spec, account())
+
+        assert result.executed is True
+        assert result.pair_result.state is PairState.HEDGED
+        assert ledger.counts() == {}
+        assert ledger.rejections() == []
+
+    def test_leg2_denial_records_leg2_intent(self, tmp_path):
+        ledger = BlockedLedger(tmp_path / "ledger.db", "paper")
+        keyed = KeyedDenyFilter("bl-l-b", rule_id="neg_leg2")
+        stack = make_stack(tmp_path, filters=FilterChain([keyed]), ledger=ledger)
+        spec = make_pair("bl-l-a", "bl-l-b")
+
+        result = stack["engine"].run(spec, account())
+
+        assert result.executed is False
+        assert result.rule_id == "neg_leg2"
+        records = ledger.rejections("neg_leg2")
+        assert len(records) == 1
+        assert records[0].intent.to_json() == spec.leg2.to_json()
+        assert stack["adapter"].submitted_order_ids == ()
+
+    def test_ledger_failure_propagates_with_zero_sends(self, tmp_path):
+        ledger = FailingLedger(tmp_path / "ledger.db", "paper")
+        stack = make_stack(tmp_path, filters=FilterChain([DenyAll()]), ledger=ledger)
+        spec = make_pair("bl-f-a", "bl-f-b")
+
+        with pytest.raises(sqlite3.OperationalError, match="ledger down"):
+            stack["engine"].run(spec, account())
+
+        assert stack["adapter"].submitted_order_ids == ()
+        assert intent_rows(stack["path"]) == 0
+
+    def test_engine_rejects_wrong_ledger_type(self, tmp_path):
+        stack = make_stack(tmp_path)
+
+        with pytest.raises(TypeError, match="blocked_ledger_required"):
+            Engine(
+                breaker=stack["breaker"],
+                pairs=stack["executor"],
+                halt=stack["halt"],
+                blocked_ledger=object(),
+            )
