@@ -59,7 +59,9 @@ def make_stack(tmp_path, adapter: PaperAdapter, db_name: str = "harness.db"):
     path = tmp_path / db_name
     gate = SubmissionGate(DurableIntentStore(path, "paper"))
     pairs = DurablePairStore(path, "paper")
-    return PairExecutor(gate, pairs, adapter), pairs
+    # 이 파일은 상태 머신 자체를 검증한다 — Engine 단일 진입점 가드는
+    # test_engine_entrypoint.py 가 담당하므로 여기서만 통행증 요구를 끈다.
+    return PairExecutor(gate, pairs, adapter, require_admission=False), pairs
 
 
 def drive_to_leg1_filled(tmp_path, adapter: PaperAdapter, spec: PairSpec):
