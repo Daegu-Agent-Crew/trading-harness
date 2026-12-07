@@ -42,7 +42,11 @@
 - [x] filters.py 반환 계약: bool 대신 FilterDecision(allowed, rule_id, reason) — blocked_count 자동 집계 (P0-7 배선용 `FilterDecision`/`FilterChain`/`AllowAllFilter`는 선반영, 집계·negative-filters.json은 P1)
   - `harness/filters.py` `BlockedLedger`: (rule_id, idempotency_key) 단위 1회 영속 카운트 — 재제출·재시작 중복 미카운트, 첫 차단 시각 불변, 같은 키 다른 payload 는 닫힘 실패. `counts()`/`blocked_count()`가 negative-filters.json blocked_count·review_after 의 진실 원본, `rejections()`가 shadow_outcome 매칭용 인텐트 스냅샷 제공.
   - `harness/engine.py` 배선: 필터 게이트 거절 시 자동 record_rejection — 원장 쓰기 실패 전파(닫힘 실패), 예약·송신 0건 불변. 로컬 게이트 `python3 -m pytest tests/ -q` → **260 passed**(기존 233 + 신규 27: 원장 20 · 엔진 배선 7).
-- [ ] shadow_outcome: 거절(allowed=False)한 OrderIntent를 Paper 로그와 매칭해 '거절 안 했을 때 가상 손익' 기록
+- [x] shadow_outcome: 거절(allowed=False)한 OrderIntent를 Paper 로그와 매칭해 '거절 안 했을 때 가상 손익' 기록
+  - `harness/shadow.py` `ShadowTracker`·`ShadowLedger`·`shadow_stats`: Engine 필터 게이트가 거절한 인텐트를 Paper **전용 북**(PaperAdapter 타입 강제 — 라이브·테스트넷 송신 원천 차단)에 shadow 주문으로 송신하고, 송신 후 `order_report` 로 Paper 로그와 매칭해 체결 스냅샷을 남긴다(부분 체결은 체결분만, OPEN·REJECTED·송신 실패는 UNFILLED=반사실 불능, None — 0 위조 금지).
+  - 평가는 `settle(mark_prices)` — 운영(크론)이 평가 지폐선에 호출. PENDING→SETTLED CAS 1회, 첫 mark·가상 손익 불변. 부호 계약: 양수=놓친 이익, 음수=막은 손실.
+  - `shadow_stats` 가 룰별 누적 가상 손익·손실 방어 비율(defense_ratio, 확정 0건이면 None)을 집계 — 다음 항목 OOS 자동 비활성화 게이트의 입력.
+  - Engine 배선: `shadow_tracker` 옵션 — 거절 시 자동 shadow 체결, 원장 장애 전파(닫힘 실패), 실행 어댑터 송신 0건 불변. 로컬 게이트 `python3 -m pytest tests/ -q` → **306 passed**(기존 260 + 신규 46: shadow_outcome 38 · 엔진 배선 8).
 - [ ] OOS 게이트: review_after 도래 시 shadow_outcome 누적 순수익 양수 + 손실 방어 비율 미달 룰은 자동 비활성화
 
 ### P0 잔여·P0-7 로컬 검증 (2026-12-07)
