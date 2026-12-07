@@ -32,6 +32,7 @@ from harness.filters import AllowAllFilter, BlockedLedger, FilterDecision
 from harness.idempotency import DurableIntentStore, Reservation
 from harness.models import OrderIntent, is_usdt_pair
 from harness.risk import MAX_LEVERAGE, SYMBOL_WEIGHT_CAP, leverage_violation, symbol_weight_violation
+from harness.shadow import ShadowTracker
 
 if TYPE_CHECKING:  # pragma: no cover - 타입 전용 (순환 import 회피)
     from harness.breaker import CircuitBreaker
@@ -166,8 +167,9 @@ class Engine:
     - 브레이커 STAGE1/2/SETTLED: EntryFrozenError
     - 리스크 위반: EngineResult(status="rejected", rejected_by="risk") — 예약·송신 0건
     - 필터 거절: EngineResult(status="rejected", rejected_by="filter") — 예약·송신 0건.
-      blocked_ledger 를 달았으면 rule_id 가 (P1) 자동 카운트된다 — 원장 쓰기
-      실패는 그대로 전파(조용한 미집계 금지, 닫힘 실패).
+      blocked_ledger 를 달았으면 rule_id 가 (P1) 자동 카운트되고, shadow_tracker
+      를 달았으면 같은 거절이 Paper 전용 북에 shadow 체결된다(P1 shadow_outcome)
+      — 두 원장 쓰기 실패 모두 그대로 전파(조용한 미기록 금지, 닫힘 실패).
     - RollbackFailedError: HALT.lock 즉시 생성 후 재상향 (P0-7 필수 경계)
     - CancelUnconfirmedError: 살아 있을 수 있는 주문 — HALT.lock 후 재상향(닫힘 실패)
     """
@@ -183,6 +185,7 @@ class Engine:
         max_leverage: float = MAX_LEVERAGE,
         alert: Callable[[ErrorEvent], None] | None = None,
         blocked_ledger: BlockedLedger | None = None,
+        shadow_tracker: ShadowTracker | None = None,
     ) -> None:
         from harness.breaker import CircuitBreaker, HaltLock
         from harness.pair import PairExecutor
@@ -201,6 +204,8 @@ class Engine:
             raise TypeError("entry_filter_required")
         if blocked_ledger is not None and not isinstance(blocked_ledger, BlockedLedger):
             raise TypeError("blocked_ledger_required")
+        if shadow_tracker is not None and not isinstance(shadow_tracker, ShadowTracker):
+            raise TypeError("shadow_tracker_required")
         cap = float(symbol_cap)
         if not 0.0 < cap <= 1.0:
             raise ValueError("engine_symbol_cap_out_of_range")
@@ -215,6 +220,7 @@ class Engine:
         self._max_leverage = lev
         self._alert = alert
         self._blocked_ledger = blocked_ledger
+        self._shadow_tracker = shadow_tracker
 
     # -- 공개 API ---------------------------------------------------------
 
@@ -254,6 +260,10 @@ class Engine:
                 if self._blocked_ledger is not None:
                     # P1 blocked_count 자동 집계 — 실패는 전파(미집계 은폐 금지).
                     self._blocked_ledger.record_rejection(decision, intent)
+                if self._shadow_tracker is not None:
+                    # P1 shadow_outcome — 거절 안 했을 때 가상 손익. Paper 전용
+                    # 북에 shadow 송신(Paper 로그 매칭). 원장 장애는 전파(닫힘 실패).
+                    self._shadow_tracker.record_rejection(decision, intent)
                 return EngineResult(
                     status="rejected",
                     rejected_by="filter",
