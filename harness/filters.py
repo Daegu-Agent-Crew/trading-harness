@@ -4,7 +4,9 @@ P0-7 Engine.run 단계의 필터 게이트 계약만 먼저 고정한다:
     decide(intent) -> FilterDecision(allowed, rule_id, reason)
 bool 반환이 아니라 사유 코드를 남기는 계약이다 — 거절은 자동 태깅되고,
 P1 blocked_count 집계(BlockedLedger · Engine 배선)가 그 위에 얹혔다.
-shadow_outcome(거절 안 했을 때 가상 손익 매칭)·OOS 자동 비활성화는 다음 항목.
+shadow_outcome(ShadowTracker · harness/shadow.py)와 OOS 자동 비활성화
+(harness/oos.py)까지 폐쇄 루프가 완성됐다 — FilterChain 은 비활성 룰의
+거절을 무효화한다(deactivations 조회).
 
 - RISK-RULES v1 구조 필터 + negative-filters.json 경험 필터는 P1 범위.
 - 전략 고유 필터는 strategies/ 플러그인 소속 (코어 무관 유지).
@@ -55,13 +57,28 @@ class AllowAllFilter:
 
 
 class FilterChain:
-    """필터 순차 적용 — 첫 거절에서 멈춘다(뒤 필터는 호출되지 않는다)."""
+    """필터 순차 적용 — 첫 거절에서 멈춘다(뒤 필터는 호출되지 않는다).
 
-    def __init__(self, rules: tuple[EntryFilter, ...] | list[EntryFilter] = ()) -> None:
+    deactivations(rule_id) -> bool 를 달면 OOS 게이트(harness/oos.py)가 끈 룰의
+    거절은 무효화된다 — 거절권 상실, 체인은 다음 룰로 계속 간다. 판정은
+    정직하게 실패한다: 비활성 조회 자체가 실패하면 그대로 전파(닫힘 실패 —
+    비활성 여부를 모른 채 판정하는 것이 가장 위험하다), 조회 결과는 bool 이어야
+    한다. 허용 판정은 조회하지 않는다 — 무효화 대상은 거절뿐이다.
+    """
+
+    def __init__(
+        self,
+        rules: tuple[EntryFilter, ...] | list[EntryFilter] = (),
+        *,
+        deactivations: Callable[[str], bool] | None = None,
+    ) -> None:
         for rule in rules:
             if not hasattr(rule, "decide"):
                 raise TypeError("entry_filter_required")
+        if deactivations is not None and not callable(deactivations):
+            raise TypeError("deactivations_not_callable")
         self._rules: list[EntryFilter] = list(rules)
+        self._deactivations = deactivations
 
     def __len__(self) -> int:
         return len(self._rules)
@@ -72,6 +89,13 @@ class FilterChain:
             if not isinstance(decision, FilterDecision):
                 raise TypeError("filter_decision_required")
             if not decision.allowed:
+                if self._deactivations is not None:
+                    off = self._deactivations(decision.rule_id)
+                    if not isinstance(off, bool):
+                        raise TypeError("deactivation_check_not_bool")
+                    if off:
+                        # OOS 게이트가 끈 룰 — 이 거절은 무효(다음 룰로 계속).
+                        continue
                 return decision
         return FilterDecision(True, ALLOW_RULE_ID, "")
 
