@@ -47,7 +47,10 @@
   - 평가는 `settle(mark_prices)` — 운영(크론)이 평가 지폐선에 호출. PENDING→SETTLED CAS 1회, 첫 mark·가상 손익 불변. 부호 계약: 양수=놓친 이익, 음수=막은 손실.
   - `shadow_stats` 가 룰별 누적 가상 손익·손실 방어 비율(defense_ratio, 확정 0건이면 None)을 집계 — 다음 항목 OOS 자동 비활성화 게이트의 입력.
   - Engine 배선: `shadow_tracker` 옵션 — 거절 시 자동 shadow 체결, 원장 장애 전파(닫힘 실패), 실행 어댑터 송신 0건 불변. 로컬 게이트 `python3 -m pytest tests/ -q` → **306 passed**(기존 260 + 신규 46: shadow_outcome 38 · 엔진 배선 8).
-- [ ] OOS 게이트: review_after 도래 시 shadow_outcome 누적 순수익 양수 + 손실 방어 비율 미달 룰은 자동 비활성화
+- [x] OOS 게이트: review_after 도래 시 shadow_outcome 누적 순수익 양수 + 손실 방어 비율 미달 룰은 자동 비활성화
+  - `harness/oos.py` `OOSGate`·`DeactivationLedger`·`DeactivationRecord`: review_after 도래(now ≥ 사전등록 시점, == 경계 포함)한 룰만 심사 — shadow_stats 누적 가상 손익 양수(차단이 손해) ∧ defense_ratio < floor(방어 미달, 기본 0.5 사전등록·호출자 상급 가능) 두 조건을 모두 만족할 때만 자동 비활성화. 증거 없음·확정 0건(판정 불가)·누적 ≤ 0·방어 비율 경계(== floor)는 유지. 비활성화는 룰별 정확히 1회 영속 기록 — 첫 증거(집계 스냅샷·review_after·deactivated_at) 불변, 재활성화 API 없음(사람 전용), 원장 장애 전파(닫힘 실패).
+  - `harness/filters.py` `FilterChain(deactivations=…)`: 비활성 룰의 거절 무효화(거절권 상실 — 체인은 다음 룰로 계속), 허용 판정은 비활성 조회 0회, 조회 결과 비-bool·조회 장애는 전파(모른 채 판정 금지). 스케줄은 호출자(운영·negative-filters.json review_after)가 준다 — 코어가 시점 정책을 숨기지 않는다.
+  - 로컬 게이트 `python3 -m pytest tests/ -q` → **363 passed**(기존 306 + 신규 57: OOS 게이트 44 · 체인·Engine E2E 13 — 거절→shadow 체결→settle→review→같은 스펙 실행 전환 폐쇄 루프 포함).
 
 ### P0 잔여·P0-7 로컬 검증 (2026-12-07)
 - `python3 -m pytest tests/ -q` → **233 passed** (기존 110 + 신규 123, 실패 0)
