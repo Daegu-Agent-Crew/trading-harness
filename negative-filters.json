@@ -1,0 +1,121 @@
+{
+  "schema_version": 1,
+  "source": "perp-hedge-alpha/paper2/state_x.json",
+  "source_sha256": "1ae83f24506b2c55a2c8ab7656d647d33ce59c72969f45c3996478b3a9408371",
+  "source_model": "perp-hedge-alpha/paper2/paper_x.py",
+  "paper_only": true,
+  "total_closes": 133,
+  "tag_counts": {
+    "cost_overrun": 7,
+    "funding_adverse": 5,
+    "net_gain": 70,
+    "price_adverse": 22,
+    "price_and_funding_adverse": 29
+  },
+  "notes": "Observed PnL attribution only; entry causes, timing and regime are not identifiable from these fields. Rules are inactive pending preregistered OOS validation.",
+  "rules": [
+    {
+      "rule_id": "NF_X_COST_OVERRUN",
+      "tag": "cost_overrun",
+      "source_trades": [
+        "x-235d38994961bd87",
+        "x-335f43433b0d09fc",
+        "x-23338b22efd04ebb",
+        "x-fe670f0b2e61eabc",
+        "x-c3d774fc51ec9c41",
+        "x-de0a93225726e065",
+        "x-0883518d0fb52984"
+      ],
+      "blocked_count": 0,
+      "shadow_outcome": null,
+      "review_after": null,
+      "status": "research_only"
+    },
+    {
+      "rule_id": "NF_X_PRICE_ADVERSE",
+      "tag": "price_adverse",
+      "source_trades": [
+        "x-3a603947df24a57a",
+        "x-1e1cdf8c86b8f83c",
+        "x-13c40b51c579c4c3",
+        "x-aa5f6d7c57bb5fd3",
+        "x-044f60d7cc85bf98",
+        "x-8cfd4eaac69ea1f4",
+        "x-73b460ad28576c49",
+        "x-f58da1cd1e8adee7",
+        "x-d665b75f3963cabb",
+        "x-688a693e1513d3b3",
+        "x-f4d652bad0051efe",
+        "x-dc440581b4da0f10",
+        "x-5d331090b2a23fd1",
+        "x-406c8c2d65ed9250",
+        "x-513921b3ce2a92f1",
+        "x-549a2bf9cf8f944b",
+        "x-813e330c6127807f",
+        "x-134f36ebd8fe0238",
+        "x-c83d7e48987464eb",
+        "x-497c771bf2412f4a",
+        "x-8a2be6e0aa56ac6e",
+        "x-0bc3b6cc2720d381"
+      ],
+      "blocked_count": 0,
+      "shadow_outcome": null,
+      "review_after": null,
+      "status": "research_only"
+    },
+    {
+      "rule_id": "NF_X_FUNDING_ADVERSE",
+      "tag": "funding_adverse",
+      "source_trades": [
+        "x-9c63e6e26cb0fe8f",
+        "x-d413fca35408bdbf",
+        "x-2991843162f76fa5",
+        "x-1c851003b610b458",
+        "x-a224ef55d2686829"
+      ],
+      "blocked_count": 0,
+      "shadow_outcome": null,
+      "review_after": null,
+      "status": "research_only"
+    },
+    {
+      "rule_id": "NF_X_BOTH_ADVERSE",
+      "tag": "price_and_funding_adverse",
+      "source_trades": [
+        "x-dc7ae6f51ad2635b",
+        "x-33e66bfae9b3a4c4",
+        "x-80ce94150fa844fe",
+        "x-af4813997a038ef4",
+        "x-8e0e376e55f35d9c",
+        "x-a1b8dfed61327f84",
+        "x-c9a2e56fa3eb36be",
+        "x-b6ee02412586121a",
+        "x-3821b382db2356f3",
+        "x-e38edf69bfde25be",
+        "x-a44d97bc72538e13",
+        "x-1fe2351b65b63bb1",
+        "x-69c054a0c6a8b14b",
+        "x-7d342d64a5680000",
+        "x-6bc49e7be690badb",
+        "x-1875474422391981",
+        "x-409b1c3aebe09943",
+        "x-f480b07850b12669",
+        "x-264045e0a3a30be3",
+        "x-e8d793884ec504aa",
+        "x-231b752e48a72adf",
+        "x-5b449b4aaaa8d370",
+        "x-c70a22cae14ed639",
+        "x-043508a00f361830",
+        "x-1215fcde57eb6999",
+        "x-0d8d1fa7a3bfa5c3",
+        "x-4f557b0fbec20707",
+        "x-dd016863bc297526",
+        "x-75ea090248dc2e3f"
+      ],
+      "blocked_count": 0,
+      "shadow_outcome": null,
+      "review_after": null,
+      "status": "research_only"
+    }
+  ]
+}
