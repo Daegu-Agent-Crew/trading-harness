@@ -58,7 +58,10 @@
 - 회귀 없음: P0-1~P0-6 기존 110건 그대로 통과(상태 머신 하위 테스트만 `require_admission=False`로 통행증 요구 해제)
 
 ## P1 — Negative Filter (12/6~12/10)
-- [ ] X 청산 49+건 분류·태깅 → negative-filters.json (rule_id, source_trades, blocked_count, shadow_outcome, review_after 필드 — 과적합 추적)
+- [x] X 청산 49+건 분류·태깅 → negative-filters.json (rule_id, source_trades, blocked_count, shadow_outcome, review_after 필드 — 과적합 추적)
+  - `perp-hedge-alpha/paper2/state_x.json` 페이퍼 청산 133건(원본 SHA-256 고정)을 `scripts/classify_x_closures.py`로 `x-closures-tagged.json`에 1건 1ID로 보존. 순손실 63건: 비용만 7·가격 역행 22·펀딩 역행 5·가격+펀딩 역행 29. 순이익 70건도 보존해 생존자 편향 방지.
+  - PnL 분해(펀딩+가격−왕복비용 0.08%)만 관측 가능하다. 국면·타이밍·진입 원인은 이 로그만으로 판별 불가. `negative-filters.json`의 4개 rule_id는 **research_only**, blocked_count=0·shadow_outcome=null·review_after=null — 아직 실행 필터가 아니다. 다음 항목에서 사전등록한 IS/OOS 구간 및 진입 시점 특징으로 검증 후 별도 활성화 판단.
+  - 로컬 게이트 `python3 -m pytest tests/ -q` → **364 passed**(기존 363 + 분류 추적·비활성 계약 1).
 - [ ] P1 백테스트: In-Sample + Out-of-Sample 구간 이중 검증
 - 게이트: OOS에서도 개선 확인 (사전등록)
 
