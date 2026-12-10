@@ -53,6 +53,7 @@ from harness.exchange import (
     Fill,
     OrderReport,
     OrderState,
+    submit_order,
 )
 from harness.models import MAX_IDEMPOTENCY_KEY_LEN, OrderIntent, PairState, Side
 
@@ -61,6 +62,10 @@ ROLLBACK_KEY_SUFFIX = ":rb"
 PARTIAL_KEY_SUFFIX = ":pf"
 FILL_LEGS = ("leg1", "leg2", "rollback")
 NOTIONAL_TOLERANCE = 1e-9
+# 헤지 중립 판정은 '기초자산 수량'으로 한다 (달러 금액은 레그마다 체결가가 달라
+# 같은 수량이어도 어긋난다 — 그 차이를 잔량으로 오인해 롤백·HALT 하던 버그 수정).
+QTY_REL_TOLERANCE = 1e-9
+QTY_ABS_TOLERANCE = 1e-12
 
 LEGAL_TRANSITIONS = frozenset(
     {
@@ -211,6 +216,17 @@ def _same_notional(left: float, right: float) -> bool:
     return math.isclose(
         float(left), float(right), rel_tol=1e-9, abs_tol=NOTIONAL_TOLERANCE
     )
+
+
+def qty_tolerance(reference_qty: float) -> float:
+    """수량 비교 허용 오차 — 기준 수량 대비 상대 오차 + 부동소수 하한."""
+    return max(QTY_ABS_TOLERANCE, abs(float(reference_qty)) * QTY_REL_TOLERANCE)
+
+
+def residual_qty(leg1_fill: Fill, leg2_fill: Fill | None) -> float:
+    """남은 노출(기초자산 수량) = leg1 체결 수량 − leg2 체결 수량."""
+    hedged = float(leg2_fill.filled_qty) if leg2_fill is not None else 0.0
+    return float(leg1_fill.filled_qty) - hedged
 
 
 def synced_notional(requested_notional_usd: float, filled_notional_usd: float) -> float:
@@ -552,6 +568,14 @@ class PairExecutor:
     def namespace(self) -> str:
         return self._pairs.namespace
 
+    def has_record(self, spec: PairSpec) -> bool:
+        """이 스펙의 페어가 이미 시작(영속 기록 존재)됐는지.
+
+        Engine 의 만료 검사는 '아직 시작 안 한 페어'에만 적용한다 — 이미 시작된
+        페어(1차 체결 후 크래시 등)는 만료와 무관하게 헤지·롤백을 이어가야 한다.
+        """
+        return self._pairs.get(pair_id_for(self._pairs.namespace, spec)) is not None
+
     def execute_pair(
         self, spec: PairSpec, *, admission: AdmissionToken | None = None
     ) -> PairResult:
@@ -651,7 +675,15 @@ class PairExecutor:
             )
         )
 
-    def _submit(self, intent: OrderIntent, client_order_id: str, pair_id: str) -> OrderReport:
+    def _submit(
+        self,
+        intent: OrderIntent,
+        client_order_id: str,
+        pair_id: str,
+        *,
+        base_qty: float | None = None,
+        reduce_only: bool = False,
+    ) -> OrderReport:
         """송신 — RETRYABLE 만 정책대로 재시도. NON_RETRYABLE 은 즉시 알림 후 상향.
 
         매 실패 뒤 order_report 로 체결 여부를 먼저 확인한다(송신 예외 뒤에도
@@ -660,7 +692,13 @@ class PairExecutor:
         failed_attempt = 0
         while True:
             try:
-                fill = self._adapter.submit(intent, client_order_id)
+                fill = submit_order(
+                    self._adapter,
+                    intent,
+                    client_order_id,
+                    base_qty=base_qty,
+                    reduce_only=reduce_only,
+                )
             except AdapterError as exc:
                 self._emit_alert(exc, intent, pair_id)
                 report = self._adapter.order_report(client_order_id)
@@ -677,18 +715,37 @@ class PairExecutor:
                     self._sleep(delay)
                 failed_attempt += 1
                 continue
+            report = self._confirm_after_submit(client_order_id)
+            if report is not None:
+                return report
+            if fill is not None and float(fill.filled_qty) > 0.0:
+                # 어댑터가 체결 영수증을 직접 돌려줬다(조회 API 가 없는 어댑터).
+                return OrderReport(
+                    client_order_id=client_order_id,
+                    state=OrderState.FILLED,
+                    symbol=intent.symbol,
+                    side=Side(intent.side),
+                    filled_qty=float(fill.filled_qty),
+                    avg_price=float(fill.fill_price),
+                    requested_notional_usd=float(intent.notional_usd),
+                )
+            # 송신은 성공했는데 거래소가 주문을 아직 모른다 — '체결 0'으로 단정하면
+            # 실제로 체결된 포지션을 놓친다. 상태 미확정으로 요란하게 실패(→ HALT).
+            raise CancelUnconfirmedError(
+                "order_state_unknown_after_submit",
+                client_order_id=client_order_id,
+                state="UNKNOWN",
+            )
+
+    def _confirm_after_submit(self, client_order_id: str) -> OrderReport | None:
+        """송신 직후 조회 — 거래소 반영 지연을 감안해 몇 번 더 조회한다."""
+        for attempt in range(self._cancel_attempts):
             report = self._adapter.order_report(client_order_id)
             if report is not None:
                 return report
-            return OrderReport(
-                client_order_id=client_order_id,
-                state=OrderState.FILLED,
-                symbol=intent.symbol,
-                side=Side(intent.side),
-                filled_qty=float(fill.filled_qty),
-                avg_price=float(fill.fill_price),
-                requested_notional_usd=float(intent.notional_usd),
-            )
+            if attempt + 1 < self._cancel_attempts and self._sleep is not None:
+                self._sleep(max(self._cancel_interval, 0.2))
+        return None
 
     # -- 내부: Cancel-Confirm (P0-7) --------------------------------------
 
@@ -772,6 +829,7 @@ class PairExecutor:
         """2차 레그(헤지) — 수량은 1차 체결분으로 보정, 실패·잔량이면 즉시 롤백."""
         target = synced_notional(spec.leg2.notional_usd, leg1_fill.notional_usd)
         hedge = make_hedge_intent(spec.leg2, target)
+        hedge_qty = float(leg1_fill.filled_qty)
         client_order_id, is_new = self._reserve_or_existing(hedge)
         if not is_new:
             report = self._adapter.order_report(client_order_id)
@@ -785,7 +843,9 @@ class PairExecutor:
                 )
         else:
             try:
-                report = self._submit(hedge, client_order_id, pair_id)
+                report = self._submit(
+                    hedge, client_order_id, pair_id, base_qty=hedge_qty
+                )
             except AdapterError as exc:
                 return self._rollback(
                     pair_id,
@@ -808,8 +868,8 @@ class PairExecutor:
                 leg1_fill=leg1_fill,
             )
         self._pairs.record_fill(pair_id, "leg2", leg2_fill)
-        residual = float(leg1_fill.notional_usd) - float(leg2_fill.notional_usd)
-        if residual > NOTIONAL_TOLERANCE:
+        residual = residual_qty(leg1_fill, leg2_fill)
+        if residual > qty_tolerance(leg1_fill.filled_qty):
             # 부분 헤지 — 남은 노출만 청산한다 (요청량 기준 청산 금지)
             return self._rollback(
                 pair_id,
@@ -845,11 +905,10 @@ class PairExecutor:
         if leg1_fill is None:
             raise PairTransitionError("rollback_leg1_fill_missing:" + pair_id)
         leg2_fill = fills.get("leg2")
-        residual = float(leg1_fill.notional_usd) - (
-            float(leg2_fill.notional_usd) if leg2_fill is not None else 0.0
-        )
-        if residual <= NOTIONAL_TOLERANCE:
+        residual = residual_qty(leg1_fill, leg2_fill)
+        if residual <= qty_tolerance(leg1_fill.filled_qty):
             raise PairTransitionError("rollback_without_exposure:" + pair_id)
+        residual_notional = residual * float(leg1_fill.fill_price)
 
         if record.rollback_pending:
             reason = record.rollback_reason or reason or "leg2_failed"
@@ -857,7 +916,7 @@ class PairExecutor:
                 raise PairTransitionError("rollback_intent_missing:" + pair_id)
         else:
             fresh_intent = make_rollback_intent(
-                spec.leg1, filled_notional_usd=residual
+                spec.leg1, filled_notional_usd=residual_notional
             )
             record = self._pairs.set_rollback(
                 pair_id, reason or "leg2_failed", fresh_intent.to_json()
@@ -867,7 +926,13 @@ class PairExecutor:
         client_order_id, is_new = self._reserve_or_existing(rollback_intent)
         if is_new:
             try:
-                report = self._submit(rollback_intent, client_order_id, pair_id)
+                report = self._submit(
+                    rollback_intent,
+                    client_order_id,
+                    pair_id,
+                    base_qty=residual,
+                    reduce_only=True,
+                )
             except AdapterError as exc:
                 raise RollbackFailedError(
                     "rollback_submit_failed:" + str(exc),
@@ -892,13 +957,13 @@ class PairExecutor:
                 pair_id=pair_id,
                 error_class=ErrorClass.NON_RETRYABLE,
             )
-        if float(fill.notional_usd) < target - NOTIONAL_TOLERANCE:
+        if float(fill.filled_qty) < residual - qty_tolerance(residual):
             # 부분 청산 = 맨몸 노출 잔존 — 상태를 ROLLED_BACK 으로 닫지 않는다.
             raise RollbackFailedError(
                 "rollback_partially_filled:"
-                + str(fill.notional_usd)
+                + str(fill.filled_qty)
                 + "/"
-                + str(target),
+                + str(residual),
                 pair_id=pair_id,
                 error_class=ErrorClass.NON_RETRYABLE,
             )

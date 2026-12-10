@@ -38,7 +38,7 @@ def make_intent(key: str, side: str = "buy", notional: float = 100.0, **override
         side=side,
         notional_usd=notional,
         max_slippage_bps=50,
-        expires_at="2026-12-31T00:00:00+00:00",
+        expires_at="2099-12-31T00:00:00+00:00",
         idempotency_key=key,
     )
     base.update(overrides)

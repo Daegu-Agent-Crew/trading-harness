@@ -26,7 +26,7 @@ def make_intent(**overrides) -> OrderIntent:
         side="buy",
         notional_usd=100.0,
         max_slippage_bps=50,
-        expires_at="2026-12-31T00:00:00+00:00",
+        expires_at="2099-12-31T00:00:00+00:00",
         idempotency_key="fc-20261204-0001",
     )
     base.update(overrides)

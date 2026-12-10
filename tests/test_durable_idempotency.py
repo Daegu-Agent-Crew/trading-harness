@@ -7,7 +7,7 @@ from harness.models import OrderIntent
 
 
 def intent():
-    return OrderIntent('carry','BTCUSDT','buy',100,50,'2026-12-31T00:00:00Z','event-1')
+    return OrderIntent('carry','BTCUSDT','buy',100,50,'2099-12-31T00:00:00Z','event-1')
 
 
 def test_restart_does_not_authorize_second_submission(tmp_path):

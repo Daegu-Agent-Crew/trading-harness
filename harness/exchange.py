@@ -183,6 +183,8 @@ class _PaperOrder:
     filled_notional_usd: float
     avg_price: float
     reason: str | None = None
+    reduce_only: bool = False
+    requested_notional_usd: float | None = None
 
     @property
     def filled_qty(self) -> float:
@@ -254,13 +256,31 @@ class PaperAdapter:
             side=Side(order.intent.side),
             filled_qty=order.filled_qty,
             avg_price=order.avg_price,
-            requested_notional_usd=float(order.intent.notional_usd),
+            requested_notional_usd=(
+                float(order.requested_notional_usd)
+                if order.requested_notional_usd is not None
+                else float(order.intent.notional_usd)
+            ),
             reason=order.reason,
         )
 
     # -- 송신·취소 --------------------------------------------------------
 
-    def submit(self, intent: OrderIntent, client_order_id: str) -> Fill:
+    def submit(
+        self,
+        intent: OrderIntent,
+        client_order_id: str,
+        *,
+        reduce_only: bool = False,
+        base_qty: float | None = None,
+        take_profit_pct: float | None = None,
+        stop_loss_pct: float | None = None,
+    ) -> Fill:
+        """Paper 송신. base_qty 를 주면 기초자산 수량 기준으로 체결한다(헤지·청산용).
+
+        reduce_only 는 기록만 한다(Paper 는 포지션을 모델링하지 않음) — 호출자가
+        청산 주문에 플래그를 실었는지 검증하는 용도. TP/SL 은 Paper 에서 무시.
+        """
         intent.validate()
         key = intent.idempotency_key
         if key in self.fail_keys:
@@ -273,6 +293,11 @@ class PaperAdapter:
                 code=self.failure_codes.get(key),
             )
         requested = float(intent.notional_usd)
+        if base_qty is not None:
+            qty = float(base_qty)
+            if not math.isfinite(qty) or qty <= 0.0:
+                raise AdapterError("paper_base_qty_not_positive", retryable=False, code=110004)
+            requested = qty * self.fill_price
         if key in self.rejected_keys:
             # 접수 후 거래소가 비동기로 REJECTED 확정 — 살아 있는 주문이 아니다.
             order = _PaperOrder(
@@ -308,6 +333,8 @@ class PaperAdapter:
                 filled_notional_usd=requested,
                 avg_price=self.fill_price,
             )
+        order.reduce_only = bool(reduce_only)
+        order.requested_notional_usd = requested
         self._orders[client_order_id] = order
         self._submitted.append(client_order_id)
         fill = self._report(order).to_fill()
@@ -319,6 +346,11 @@ class PaperAdapter:
             fill_price=self.fill_price,
             filled_qty=0.0,
         )
+
+    def is_reduce_only(self, client_order_id: str) -> bool:
+        """송신 시 reduce_only 플래그가 실렸는지 — 청산 경로 검증용."""
+        order = self._order(client_order_id)
+        return bool(order is not None and order.reduce_only)
 
     def order_report(self, client_order_id: str) -> OrderReport | None:
         order = self._order(client_order_id)
@@ -344,3 +376,31 @@ class PaperAdapter:
         order.state = OrderState.CANCELED
         order.reason = "paper_cancelled"
         return CancelAck(client_order_id, True, "paper_cancel_confirmed")
+
+
+def submit_order(
+    adapter: "ExchangeAdapter",
+    intent: OrderIntent,
+    client_order_id: str,
+    *,
+    reduce_only: bool = False,
+    base_qty: float | None = None,
+    **extra,
+) -> Fill:
+    """어댑터 송신 공통 경로 — 기본값이 아닌 옵션만 키워드로 넘긴다.
+
+    reduce_only: 청산 주문(롤백·브레이커·시간 만료 청산)에 붙인다. 포지션이 이미
+      닫혔으면 거래소가 주문을 거부해, 반대 방향 포지션이 새로 열리지 않는다.
+    base_qty: 기초자산 수량 지정(헤지 레그·롤백). 달러 금액을 가격으로 나누면
+      레그마다 다른 가격·수량 내림 때문에 수량이 어긋난다.
+    옵션을 하나도 쓰지 않으면 submit(intent, client_order_id) 그대로 부른다
+    (옵션을 모르는 단순 어댑터와의 호환).
+    """
+    kwargs = {k: v for k, v in extra.items() if v is not None}
+    if reduce_only:
+        kwargs["reduce_only"] = True
+    if base_qty is not None:
+        kwargs["base_qty"] = float(base_qty)
+    if not kwargs:
+        return adapter.submit(intent, client_order_id)
+    return adapter.submit(intent, client_order_id, **kwargs)
