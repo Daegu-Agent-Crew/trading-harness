@@ -1,7 +1,8 @@
 """bybit.py — Bybit V5 REST 어댑터 (BybitTestnetAdapter / BybitLiveAdapter).
 
 harness/exchange.py 의 ExchangeAdapter 프로토콜을 구현한다:
-- submit(intent, client_order_id): 시장가 주문 송신 후 즉시 상태 조회 → Fill 반환
+- submit(intent, client_order_id, take_profit_pct=..., stop_loss_pct=...):
+  시장가 주문 송신(linear 의 경우 선택적 대칭 TP/SL 자동 부착) 후 즉시 상태 조회 → Fill 반환
 - order_report(client_order_id): 주문 상태 5분류 스냅샷(OrderReport | None)
 - order_status(client_order_id): 체결 영수증(Fill | None)
 - cancel_order(client_order_id): 취소 요청 → CancelAck
@@ -112,6 +113,18 @@ def quantize_qty(raw_qty: float, qty_step: float, min_qty: float) -> str:
     step_str = f"{qty_step:.12f}".rstrip("0").rstrip(".")
     decimals = len(step_str.split(".")[1]) if "." in step_str else 0
     return f"{qty:.{decimals}f}"
+
+
+def quantize_price(raw_price: float, tick_size: float | None) -> str:
+    """Round raw_price to nearest tick_size precision for TP/SL order attachment."""
+    if not math.isfinite(raw_price) or raw_price <= 0.0:
+        raise AdapterError("bybit_price_not_positive", retryable=False, code=110004)
+    tick = float(tick_size) if (tick_size is not None and tick_size > 0.0) else 0.01
+    ticks = round(raw_price / tick)
+    price = max(ticks * tick, tick)
+    tick_str = f"{tick:.12f}".rstrip("0").rstrip(".")
+    decimals = len(tick_str.split(".")[1]) if "." in tick_str else 0
+    return f"{price:.{decimals}f}"
 
 
 @dataclass(frozen=True)
@@ -247,7 +260,8 @@ class BybitAdapter:
 
     # -- Market & Account Read-Only Helpers --------------------------------
 
-    def get_ticker_price(self, symbol: str) -> float:
+    def get_market_snapshot(self, symbol: str) -> dict[str, float]:
+        """Return latest price and 8h funding rate from /v5/market/tickers."""
         res = self._request(
             "GET",
             "/v5/market/tickers",
@@ -257,10 +271,16 @@ class BybitAdapter:
         items = res.get("list") or []
         if not items:
             raise AdapterError(f"bybit_ticker_missing:{symbol}", retryable=True)
-        price = float(items[0].get("lastPrice") or items[0].get("markPrice") or 0.0)
+        row = items[0]
+        price = float(row.get("lastPrice") or row.get("markPrice") or 0.0)
         if not math.isfinite(price) or price <= 0.0:
             raise AdapterError(f"bybit_ticker_invalid:{symbol}", retryable=True)
-        return price
+        raw_fr = row.get("fundingRate")
+        funding_rate = float(raw_fr) if raw_fr not in (None, "") else 0.0
+        return {"last_price": price, "funding_rate": funding_rate}
+
+    def get_ticker_price(self, symbol: str) -> float:
+        return self.get_market_snapshot(symbol)["last_price"]
 
     def get_instrument_rules(self, symbol: str) -> InstrumentRules:
         if symbol in self._instrument_cache:
@@ -329,14 +349,22 @@ class BybitAdapter:
 
     # -- ExchangeAdapter Interface -----------------------------------------
 
-    def submit(self, intent: OrderIntent, client_order_id: str) -> Fill:
+    def submit(
+        self,
+        intent: OrderIntent,
+        client_order_id: str,
+        *,
+        take_profit_pct: float | None = None,
+        stop_loss_pct: float | None = None,
+    ) -> Fill:
         intent.validate()
         rules = self.get_instrument_rules(intent.symbol)
         price = self.get_ticker_price(intent.symbol)
         raw_qty = float(intent.notional_usd) / price
         qty_str = quantize_qty(raw_qty, rules.qty_step, rules.min_order_qty)
 
-        side_str = "Buy" if Side(intent.side) == Side.BUY else "Sell"
+        side_enum = Side(intent.side)
+        side_str = "Buy" if side_enum == Side.BUY else "Sell"
         self._symbol_by_client_id[client_order_id] = intent.symbol
         self._requested_notional_by_client_id[client_order_id] = float(intent.notional_usd)
 
@@ -351,6 +379,24 @@ class BybitAdapter:
         if self.config.category == "spot":
             body["marketUnit"] = "baseCoin"
 
+        # Attach symmetric or custom TP/SL on linear perp orders (MarkPrice triggered)
+        if self.config.category == "linear" and (
+            take_profit_pct is not None or stop_loss_pct is not None
+        ):
+            if take_profit_pct is not None:
+                if not 0.001 <= take_profit_pct <= 0.50:
+                    raise AdapterError("bybit_tp_pct_out_of_bounds", retryable=False, code=110004)
+                tp_raw = price * (1.0 + take_profit_pct) if side_enum == Side.BUY else price * (1.0 - take_profit_pct)
+                body["takeProfit"] = quantize_price(tp_raw, rules.tick_size)
+                body["tpTriggerBy"] = "MarkPrice"
+            if stop_loss_pct is not None:
+                if not 0.001 <= stop_loss_pct <= 0.50:
+                    raise AdapterError("bybit_sl_pct_out_of_bounds", retryable=False, code=110004)
+                sl_raw = price * (1.0 - stop_loss_pct) if side_enum == Side.BUY else price * (1.0 + stop_loss_pct)
+                body["stopLoss"] = quantize_price(sl_raw, rules.tick_size)
+                body["slTriggerBy"] = "MarkPrice"
+            body["tpslMode"] = "Full"
+
         self._request("POST", "/v5/order/create", body=body, auth=True)
 
         report = self.order_report(client_order_id)
@@ -361,7 +407,7 @@ class BybitAdapter:
         return Fill(
             client_order_id=client_order_id,
             symbol=intent.symbol,
-            side=Side(intent.side),
+            side=side_enum,
             notional_usd=0.0,
             fill_price=price,
             filled_qty=0.0,

@@ -165,3 +165,70 @@ def test_bybit_error_classification_propagates_retcode():
         adapter.submit(_make_intent(), client_order_id="pb-btcusdt-001")
     assert exc_info.value.code == 10024
     assert exc_info.value.error_class == ErrorClass.NON_RETRYABLE
+
+
+def test_bybit_submit_attaches_symmetric_tpsl_quantized_to_tick():
+    from harness.bybit import quantize_price
+
+    assert quantize_price(51000.04, 0.1) == "51000.0"
+    assert quantize_price(48999.96, 0.1) == "49000.0"
+
+    captured_create: list[dict] = []
+
+    def tpsl_transport(method, url, headers, body, timeout):
+        parsed = urllib.parse.urlparse(url)
+        if parsed.path == "/v5/market/instruments-info":
+            return 200, json.dumps({
+                "retCode": 0,
+                "result": {
+                    "list": [{
+                        "symbol": "BTCUSDT",
+                        "lotSizeFilter": {"qtyStep": "0.001", "minOrderQty": "0.001"},
+                        "priceFilter": {"tickSize": "0.5"},
+                    }]
+                },
+            })
+        if parsed.path == "/v5/market/tickers":
+            return 200, json.dumps({
+                "retCode": 0,
+                "result": {"list": [{"symbol": "BTCUSDT", "lastPrice": "50000.0", "fundingRate": "0.0003"}]},
+            })
+        if parsed.path == "/v5/order/create":
+            captured_create.append(json.loads(body.decode("utf-8")))
+            return 200, json.dumps({"retCode": 0, "result": {"orderId": "ex-tp", "orderLinkId": "pb-tp-1"}})
+        if parsed.path == "/v5/order/realtime":
+            return 200, json.dumps({
+                "retCode": 0,
+                "result": {
+                    "list": [{
+                        "symbol": "BTCUSDT",
+                        "side": "Buy",
+                        "orderStatus": "Filled",
+                        "cumExecQty": "0.002",
+                        "avgPrice": "50000.0",
+                        "cumExecValue": "100.0",
+                    }]
+                },
+            })
+        raise AssertionError(parsed.path)
+
+    cfg = BybitConfig(api_key="k", api_secret="s", testnet=True)
+    adapter = BybitTestnetAdapter(cfg, transport=tpsl_transport, clock_ms=lambda: 1700000000000)
+
+    snap = adapter.get_market_snapshot("BTCUSDT")
+    assert snap["last_price"] == 50000.0
+    assert snap["funding_rate"] == 0.0003
+
+    adapter.submit(
+        _make_intent(notional=100.0, key="pb-tp-1"),
+        client_order_id="pb-tp-1",
+        take_profit_pct=0.02,
+        stop_loss_pct=0.02,
+    )
+    assert len(captured_create) == 1
+    payload = captured_create[0]
+    assert payload["takeProfit"] == "51000.0"
+    assert payload["stopLoss"] == "49000.0"
+    assert payload["tpslMode"] == "Full"
+    assert payload["tpTriggerBy"] == "MarkPrice"
+    assert payload["slTriggerBy"] == "MarkPrice"
