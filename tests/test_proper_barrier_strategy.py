@@ -86,3 +86,32 @@ def test_config_validation_rejects_invalid_params():
         BarrierConfig(barrier_pct=0.0).validate()
     with pytest.raises(ValueError):
         BarrierConfig(safety_margin=0.8).validate()
+
+
+def test_regime_aware_model_suppresses_counter_trend_and_applies_funding_tilt():
+    import math
+    from strategies.proper_barrier import predict_barrier_up_prob, validate_brier_edge
+
+    # Strong uptrend -> regime="trend_up", should NOT short (p_up > 0.5)
+    uptrend = [100.0 * (1.003 ** i) for i in range(60)]
+    est_up = predict_barrier_up_prob(uptrend)
+    assert est_up.regime == "trend_up"
+    assert est_up.p_up > 0.5
+
+    # Strong downtrend -> regime="trend_down", should NOT catch falling knife (p_up < 0.5)
+    downtrend = [100.0 * (0.997 ** i) for i in range(60)]
+    est_dn = predict_barrier_up_prob(downtrend)
+    assert est_dn.regime == "trend_down"
+    assert est_dn.p_up < 0.5
+
+    # Extreme positive funding tilts p_up downward
+    est_fr = predict_barrier_up_prob(uptrend, funding_rate=0.001)
+    assert est_fr.funding_tilt < 0.0
+    assert est_fr.p_up < est_up.p_up
+
+    # Mean-reverting oscillating series should pass walk-forward Brier gate
+    osc = [100.0 + math.sin(i * 0.55) * 3.0 for i in range(180)]
+    report = validate_brier_edge(osc, barrier_pct=0.02, max_hold_bars=12)
+    assert report.samples >= 10
+    assert report.brier_gap > 0.0
+    assert report.passed is True
