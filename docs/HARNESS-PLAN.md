@@ -63,6 +63,7 @@
   - PnL 분해(펀딩+가격−왕복비용 0.08%)만 관측 가능하다. 국면·타이밍·진입 원인은 이 로그만으로 판별 불가. `negative-filters.json`의 4개 rule_id는 **research_only**, blocked_count=0·shadow_outcome=null·review_after=null — 아직 실행 필터가 아니다. 다음 항목에서 사전등록한 IS/OOS 구간 및 진입 시점 특징으로 검증 후 별도 활성화 판단.
   - 로컬 게이트 `python3 -m pytest tests/ -q` → **364 passed**(기존 363 + 분류 추적·비활성 계약 1).
 - [ ] P1 백테스트: In-Sample + Out-of-Sample 구간 이중 검증
+  - 2026-12-11: `docs/P1-X-OOS-PREREG.md`에 진입 시점 `abs(d0) >= 0.15%` 후보·OOS 경계·최소 표본·통과 기준을 사전등록하고 IS 133건을 동결. 읽기 전용 `scripts/backtest_x_oos.py` 준비. OOS 신규 청산 0건으로 **미완료**; 기존 NF_X 룰은 research_only 유지.
 - 게이트: OOS에서도 개선 확인 (사전등록)
 
 ## P2 — 소액 실전 테스트베드 (12/10~)
