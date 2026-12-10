@@ -1,0 +1,475 @@
+"""bybit.py — Bybit V5 REST 어댑터 (BybitTestnetAdapter / BybitLiveAdapter).
+
+harness/exchange.py 의 ExchangeAdapter 프로토콜을 구현한다:
+- submit(intent, client_order_id): 시장가 주문 송신 후 즉시 상태 조회 → Fill 반환
+- order_report(client_order_id): 주문 상태 5분류 스냅샷(OrderReport | None)
+- order_status(client_order_id): 체결 영수증(Fill | None)
+- cancel_order(client_order_id): 취소 요청 → CancelAck
+
+안전장치:
+- API 키·시크릿은 환경변수(BYBIT_API_KEY, BYBIT_API_SECRET)로만 주입. 리포 저장 금지.
+- BybitLiveAdapter(testnet=False) 는 explicit live_confirmed=True 또는
+  환경변수 BYBIT_LIVE_CONFIRM=YES 없이는 인스턴스화·송신을 차단한다.
+- 모든 HTTP 요청은 HMAC-SHA256 V5 서명 규격을 따르며, transport 주입으로
+  네트워크 없는 결정적 단위 테스트가 가능하다.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import math
+import os
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from harness.diagnostics import InstrumentRules
+from harness.exchange import (
+    AdapterError,
+    CancelAck,
+    Fill,
+    OrderReport,
+    OrderState,
+)
+from harness.models import OrderIntent, Side
+
+TESTNET_BASE_URL = "https://api-testnet.bybit.com"
+LIVE_BASE_URL = "https://api.bybit.com"
+
+# Transport signature: (method, url, headers, body_bytes, timeout) -> (status_code, raw_json_text)
+HttpTransport = Callable[[str, str, dict[str, str], bytes | None, float], tuple[int, str]]
+
+_BYBIT_STATUS_MAP: dict[str, OrderState] = {
+    "New": OrderState.OPEN,
+    "Untriggered": OrderState.OPEN,
+    "Triggered": OrderState.OPEN,
+    "PartiallyFilled": OrderState.PARTIALLY_FILLED,
+    "Filled": OrderState.FILLED,
+    "Cancelled": OrderState.CANCELED,
+    "PartiallyFilledCanceled": OrderState.CANCELED,
+    "Deactivated": OrderState.CANCELED,
+    "Rejected": OrderState.REJECTED,
+}
+
+
+def default_http_transport(
+    method: str,
+    url: str,
+    headers: dict[str, str],
+    body: bytes | None,
+    timeout: float,
+) -> tuple[int, str]:
+    req = urllib.request.Request(url, data=body, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return int(resp.status), resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", errors="replace") if exc.fp else str(exc)
+        return int(exc.code), raw
+    except urllib.error.URLError as exc:
+        raise AdapterError(f"bybit_network_error: {exc.reason}", retryable=True) from exc
+    except TimeoutError as exc:
+        raise AdapterError("bybit_request_timeout", retryable=True) from exc
+
+
+def sign_v5_request(
+    *,
+    api_key: str,
+    api_secret: str,
+    timestamp_ms: int,
+    recv_window: int,
+    payload: str,
+) -> str:
+    """Bybit V5 HMAC-SHA256 signature: HMAC(secret, ts + api_key + recv_window + payload)."""
+    plain = f"{timestamp_ms}{api_key}{recv_window}{payload}"
+    return hmac.new(
+        api_secret.encode("utf-8"),
+        plain.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def quantize_qty(raw_qty: float, qty_step: float, min_qty: float) -> str:
+    """Floor raw_qty to qty_step precision and validate >= min_qty."""
+    if not math.isfinite(raw_qty) or raw_qty <= 0.0:
+        raise AdapterError("bybit_qty_not_positive", retryable=False, code=110004)
+    if qty_step <= 0.0:
+        raise AdapterError("bybit_qty_step_invalid", retryable=False, code=110004)
+
+    steps = math.floor((raw_qty + 1e-12) / qty_step)
+    qty = steps * qty_step
+    if qty < min_qty - 1e-12:
+        raise AdapterError(
+            f"bybit_qty_below_minimum: qty={qty} < min={min_qty}",
+            retryable=False,
+            code=110004,
+        )
+
+    step_str = f"{qty_step:.12f}".rstrip("0").rstrip(".")
+    decimals = len(step_str.split(".")[1]) if "." in step_str else 0
+    return f"{qty:.{decimals}f}"
+
+
+@dataclass(frozen=True)
+class BybitConfig:
+    api_key: str
+    api_secret: str
+    testnet: bool = True
+    category: str = "linear"
+    recv_window: int = 5000
+    timeout_seconds: float = 10.0
+    live_confirmed: bool = False
+
+    @property
+    def base_url(self) -> str:
+        return TESTNET_BASE_URL if self.testnet else LIVE_BASE_URL
+
+    def validate(self) -> "BybitConfig":
+        if not self.api_key or not self.api_key.strip():
+            raise ValueError("bybit_api_key_missing")
+        if not self.api_secret or not self.api_secret.strip():
+            raise ValueError("bybit_api_secret_missing")
+        if self.category not in ("linear", "spot", "inverse"):
+            raise ValueError("bybit_category_invalid")
+        if self.recv_window < 1000 or self.recv_window > 60000:
+            raise ValueError("bybit_recv_window_out_of_bounds")
+        if not self.testnet and not self.live_confirmed:
+            raise ValueError("bybit_live_not_confirmed")
+        return self
+
+    @classmethod
+    def from_env(
+        cls,
+        *,
+        testnet: bool = True,
+        category: str = "linear",
+        live_confirmed: bool | None = None,
+    ) -> "BybitConfig":
+        key = os.environ.get("BYBIT_API_KEY", "").strip()
+        secret = os.environ.get("BYBIT_API_SECRET", "").strip()
+        if live_confirmed is None:
+            confirmed = os.environ.get("BYBIT_LIVE_CONFIRM", "").strip().upper() == "YES"
+        else:
+            confirmed = bool(live_confirmed)
+        return cls(
+            api_key=key,
+            api_secret=secret,
+            testnet=testnet,
+            category=category,
+            live_confirmed=confirmed,
+        ).validate()
+
+
+class BybitAdapter:
+    """Bybit V5 REST API ExchangeAdapter implementation."""
+
+    def __init__(
+        self,
+        config: BybitConfig,
+        *,
+        transport: HttpTransport | None = None,
+        clock_ms: Callable[[], int] | None = None,
+    ) -> None:
+        self.config = config.validate()
+        self._transport = transport or default_http_transport
+        self._clock_ms = clock_ms or (lambda: int(time.time() * 1000))
+        self._symbol_by_client_id: dict[str, str] = {}
+        self._requested_notional_by_client_id: dict[str, float] = {}
+        self._instrument_cache: dict[str, InstrumentRules] = {}
+
+    # -- Low-level V5 HTTP -------------------------------------------------
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+        auth: bool = True,
+    ) -> dict[str, Any]:
+        query = ""
+        if params:
+            clean = {k: v for k, v in params.items() if v is not None}
+            query = urllib.parse.urlencode(clean)
+        url = f"{self.config.base_url}{path}" + (f"?{query}" if query else "")
+
+        body_str = ""
+        body_bytes: bytes | None = None
+        if body is not None:
+            body_str = json.dumps(body, separators=(",", ":"), ensure_ascii=False)
+            body_bytes = body_str.encode("utf-8")
+
+        headers: dict[str, str] = {
+            "User-Agent": "DaeguTradingHarness/1.0",
+            "Content-Type": "application/json",
+        }
+        if auth:
+            ts = int(self._clock_ms())
+            payload = query if method.upper() == "GET" else body_str
+            sig = sign_v5_request(
+                api_key=self.config.api_key,
+                api_secret=self.config.api_secret,
+                timestamp_ms=ts,
+                recv_window=self.config.recv_window,
+                payload=payload,
+            )
+            headers["X-BAPI-API-KEY"] = self.config.api_key
+            headers["X-BAPI-TIMESTAMP"] = str(ts)
+            headers["X-BAPI-RECV-WINDOW"] = str(self.config.recv_window)
+            headers["X-BAPI-SIGN"] = sig
+
+        status, raw = self._transport(
+            method.upper(), url, headers, body_bytes, self.config.timeout_seconds
+        )
+        if status >= 500 or status == 429:
+            raise AdapterError(f"bybit_http_{status}: {raw}", retryable=True)
+        if status >= 400:
+            raise AdapterError(f"bybit_http_{status}: {raw}", retryable=False)
+
+        try:
+            data = json.loads(raw)
+        except ValueError as exc:
+            raise AdapterError(f"bybit_invalid_json: {raw[:120]}", retryable=True) from exc
+
+        ret_code = data.get("retCode", -1)
+        if ret_code != 0:
+            ret_msg = str(data.get("retMsg", "unknown_error"))
+            raise AdapterError(
+                f"bybit_ret_{ret_code}: {ret_msg}",
+                code=ret_code,
+            )
+        return data.get("result") or {}
+
+    # -- Market & Account Read-Only Helpers --------------------------------
+
+    def get_ticker_price(self, symbol: str) -> float:
+        res = self._request(
+            "GET",
+            "/v5/market/tickers",
+            params={"category": self.config.category, "symbol": symbol},
+            auth=False,
+        )
+        items = res.get("list") or []
+        if not items:
+            raise AdapterError(f"bybit_ticker_missing:{symbol}", retryable=True)
+        price = float(items[0].get("lastPrice") or items[0].get("markPrice") or 0.0)
+        if not math.isfinite(price) or price <= 0.0:
+            raise AdapterError(f"bybit_ticker_invalid:{symbol}", retryable=True)
+        return price
+
+    def get_instrument_rules(self, symbol: str) -> InstrumentRules:
+        if symbol in self._instrument_cache:
+            return self._instrument_cache[symbol]
+        res = self._request(
+            "GET",
+            "/v5/market/instruments-info",
+            params={"category": self.config.category, "symbol": symbol},
+            auth=False,
+        )
+        items = res.get("list") or []
+        if not items:
+            raise AdapterError(f"bybit_instrument_missing:{symbol}", retryable=False)
+        lot = items[0].get("lotSizeFilter") or {}
+        price_filter = items[0].get("priceFilter") or {}
+        qty_step = float(lot.get("qtyStep") or lot.get("basePrecision") or 0.001)
+        min_qty = float(lot.get("minOrderQty") or qty_step)
+        max_qty = lot.get("maxOrderQty")
+        min_notional = float(lot.get("minNotionalValue") or 5.0)
+        tick_size = price_filter.get("tickSize")
+        rules = InstrumentRules(
+            symbol=symbol,
+            min_order_qty=min_qty,
+            qty_step=qty_step,
+            min_notional_usd=min_notional,
+            max_order_qty=float(max_qty) if max_qty else None,
+            tick_size=float(tick_size) if tick_size else None,
+        ).validate()
+        self._instrument_cache[symbol] = rules
+        return rules
+
+    def get_wallet_balance(self, coin: str = "USDT") -> float:
+        res = self._request(
+            "GET",
+            "/v5/account/wallet-balance",
+            params={"accountType": "UNIFIED", "coin": coin},
+            auth=True,
+        )
+        accts = res.get("list") or []
+        if not accts:
+            return 0.0
+        for c in accts[0].get("coin") or []:
+            if c.get("coin") == coin:
+                avail = c.get("availableToWithdraw") or c.get("walletBalance") or "0"
+                return float(avail)
+        return 0.0
+
+    def get_klines(self, symbol: str, interval: str = "60", limit: int = 200) -> list[float]:
+        """Return chronological close prices from Bybit V5 market klines."""
+        res = self._request(
+            "GET",
+            "/v5/market/kline",
+            params={
+                "category": self.config.category,
+                "symbol": symbol,
+                "interval": interval,
+                "limit": limit,
+            },
+            auth=False,
+        )
+        rows = res.get("list") or []
+        if not rows:
+            raise AdapterError(f"bybit_klines_empty:{symbol}", retryable=True)
+        # Bybit returns newest first -> reverse to chronological order
+        return [float(r[4]) for r in reversed(rows)]
+
+    # -- ExchangeAdapter Interface -----------------------------------------
+
+    def submit(self, intent: OrderIntent, client_order_id: str) -> Fill:
+        intent.validate()
+        rules = self.get_instrument_rules(intent.symbol)
+        price = self.get_ticker_price(intent.symbol)
+        raw_qty = float(intent.notional_usd) / price
+        qty_str = quantize_qty(raw_qty, rules.qty_step, rules.min_order_qty)
+
+        side_str = "Buy" if Side(intent.side) == Side.BUY else "Sell"
+        self._symbol_by_client_id[client_order_id] = intent.symbol
+        self._requested_notional_by_client_id[client_order_id] = float(intent.notional_usd)
+
+        body: dict[str, Any] = {
+            "category": self.config.category,
+            "symbol": intent.symbol,
+            "side": side_str,
+            "orderType": "Market",
+            "qty": qty_str,
+            "orderLinkId": client_order_id,
+        }
+        if self.config.category == "spot":
+            body["marketUnit"] = "baseCoin"
+
+        self._request("POST", "/v5/order/create", body=body, auth=True)
+
+        report = self.order_report(client_order_id)
+        if report is not None:
+            fill = report.to_fill()
+            if fill is not None:
+                return fill
+        return Fill(
+            client_order_id=client_order_id,
+            symbol=intent.symbol,
+            side=Side(intent.side),
+            notional_usd=0.0,
+            fill_price=price,
+            filled_qty=0.0,
+        )
+
+    def _parse_order_row(self, row: dict[str, Any], client_order_id: str) -> OrderReport:
+        raw_status = str(row.get("orderStatus") or "New")
+        state = _BYBIT_STATUS_MAP.get(raw_status, OrderState.OPEN)
+        symbol = str(row.get("symbol") or self._symbol_by_client_id.get(client_order_id, ""))
+        raw_side = str(row.get("side") or "Buy").lower()
+        side = Side.BUY if raw_side == "buy" else Side.SELL
+        filled_qty = float(row.get("cumExecQty") or 0.0)
+        avg_price = float(row.get("avgPrice") or 0.0)
+        if avg_price <= 0.0:
+            avg_price = float(row.get("price") or 0.0)
+        req_notional = self._requested_notional_by_client_id.get(client_order_id)
+        if req_notional is None:
+            req_notional = float(row.get("cumExecValue") or 0.0)
+        reason = row.get("rejectReason") or row.get("cancelType") or None
+        return OrderReport(
+            client_order_id=client_order_id,
+            state=state,
+            symbol=symbol,
+            side=side,
+            filled_qty=filled_qty,
+            avg_price=avg_price,
+            requested_notional_usd=float(req_notional),
+            reason=str(reason) if reason else None,
+        )
+
+    def order_report(self, client_order_id: str) -> OrderReport | None:
+        symbol = self._symbol_by_client_id.get(client_order_id)
+        params: dict[str, Any] = {
+            "category": self.config.category,
+            "orderLinkId": client_order_id,
+        }
+        if symbol:
+            params["symbol"] = symbol
+
+        res = self._request("GET", "/v5/order/realtime", params=params, auth=True)
+        items = res.get("list") or []
+        if not items:
+            hist = self._request("GET", "/v5/order/history", params=params, auth=True)
+            items = hist.get("list") or []
+        if not items:
+            return None
+        row = items[0]
+        if row.get("symbol"):
+            self._symbol_by_client_id[client_order_id] = str(row["symbol"])
+        return self._parse_order_row(row, client_order_id)
+
+    def order_status(self, client_order_id: str) -> Fill | None:
+        report = self.order_report(client_order_id)
+        return report.to_fill() if report is not None else None
+
+    def cancel_order(self, client_order_id: str) -> CancelAck:
+        symbol = self._symbol_by_client_id.get(client_order_id)
+        if not symbol:
+            report = self.order_report(client_order_id)
+            if report is None:
+                return CancelAck(client_order_id, False, "order_not_found")
+            symbol = report.symbol
+
+        try:
+            self._request(
+                "POST",
+                "/v5/order/cancel",
+                body={
+                    "category": self.config.category,
+                    "symbol": symbol,
+                    "orderLinkId": client_order_id,
+                },
+                auth=True,
+            )
+            return CancelAck(client_order_id, True, "bybit_cancel_accepted")
+        except AdapterError as exc:
+            return CancelAck(client_order_id, False, str(exc))
+
+
+class BybitTestnetAdapter(BybitAdapter):
+    """Bybit Testnet convenience adapter (reads env vars if config omitted)."""
+
+    def __init__(
+        self,
+        config: BybitConfig | None = None,
+        *,
+        category: str = "linear",
+        transport: HttpTransport | None = None,
+        clock_ms: Callable[[], int] | None = None,
+    ) -> None:
+        cfg = config or BybitConfig.from_env(testnet=True, category=category)
+        if not cfg.testnet:
+            raise ValueError("testnet_adapter_requires_testnet_true")
+        super().__init__(cfg, transport=transport, clock_ms=clock_ms)
+
+
+class BybitLiveAdapter(BybitAdapter):
+    """Bybit Live adapter — requires explicit live_confirmed=True (or BYBIT_LIVE_CONFIRM=YES)."""
+
+    def __init__(
+        self,
+        config: BybitConfig | None = None,
+        *,
+        category: str = "linear",
+        transport: HttpTransport | None = None,
+        clock_ms: Callable[[], int] | None = None,
+    ) -> None:
+        cfg = config or BybitConfig.from_env(testnet=False, category=category)
+        if cfg.testnet or not cfg.live_confirmed:
+            raise ValueError("live_adapter_requires_confirmed_live_config")
+        super().__init__(cfg, transport=transport, clock_ms=clock_ms)
