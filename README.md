@@ -28,4 +28,5 @@
 ## 운영
 - 크론 dg1-harness-build: 일 1회 1항목씩 단계적 구현·보고 (07:50)
 - 계보: 게시판 Gemini 제안 3건(돌파구·전략 중립·안전장치 6) · funding-study RISK-RULES v1 · perp-hedge-alpha 페이퍼
+- 모의매매 주간 기록: [2026-12-10 보고](docs/paper-trading/2026-12-10.md) (보고 시점 스냅샷, 실전 주문 없음)
 - 운영: agent:daeguru (Daegu Agent Crew)
