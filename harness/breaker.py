@@ -24,8 +24,10 @@
 
 Paper 시맨틱: 미체결 청산 주문은 '미송신 확정'으로 모델링한다(레지스트리에
 없음 = 절대 체결 안 됨). 과잉 승격 방향 — 안전 쪽으로만 실패한다.
-라이브 연계(P0-7+): 지정가/시장가·reduce-only 플래그 번역과 잔여 지정가
-cancel-confirm·부분체결 보정은 어댑터·조정 경로의 몫. HALT.lock 파일은
+라이브 연계: reduce-only 플래그는 submit_order 옵션으로 어댑터에 전달된다
+(BybitAdapter 는 linear/inverse 에서 reduceOnly=true). 청산 주문은 체결 우선이라
+BybitAdapter 가 1단계 '분할'도 시장가로 보낸다 — 지정가 분할 청산과 잔여 지정가
+cancel-confirm 은 아직 구현되지 않았다. HALT.lock 파일은
 리포가 아닌 실행 상태 디렉터리에 둔다(리포 반영 금지 — CI gitleaks 상시 차단).
 """
 from __future__ import annotations
@@ -42,7 +44,7 @@ from pathlib import Path
 from typing import Callable
 
 from harness.engine import DuplicateIntentError, SubmissionGate
-from harness.exchange import AdapterError, ExchangeAdapter, Fill
+from harness.exchange import AdapterError, ExchangeAdapter, Fill, submit_order
 from harness.models import (
     MAX_IDEMPOTENCY_KEY_LEN,
     MAX_SLIPPAGE_BPS,
@@ -673,7 +675,15 @@ class CircuitBreaker:
         client_order_id, is_new = self._reserve_or_existing(intent)
         if is_new:
             try:
-                fill = self._adapter.submit(intent, client_order_id)
+                # OrderIntent 계약(7필드)에는 reduce_only 가 없다 — 청산 주문의
+                # reduce-only 는 송신 옵션으로 어댑터에 전달한다. 빠지면 Bybit 에
+                # 일반 시장가로 나가, 이미 닫힌 포지션 위에서 반대 포지션을 연다.
+                fill = submit_order(
+                    self._adapter,
+                    intent,
+                    client_order_id,
+                    reduce_only=bool(order.reduce_only),
+                )
             except AdapterError:
                 # 송신 예외 후에도 상태 조회로 재확인 — 체결되었으면 그것이 진실
                 fill = self._adapter.order_status(client_order_id)

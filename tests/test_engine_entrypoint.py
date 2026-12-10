@@ -53,7 +53,7 @@ def make_intent(key: str, side: str = "buy", notional: float = 100.0, **override
         side=side,
         notional_usd=notional,
         max_slippage_bps=50,
-        expires_at="2026-12-31T00:00:00+00:00",
+        expires_at="2099-12-31T00:00:00+00:00",
         idempotency_key=key,
     )
     base.update(overrides)
@@ -85,11 +85,11 @@ class FlakyAdapter(PaperAdapter):
         self.failure_code = code
         self.attempts = 0
 
-    def submit(self, intent, client_order_id):
+    def submit(self, intent, client_order_id, **options):
         self.attempts += 1
         if self.attempts <= self.fail_attempts:
             raise AdapterError("paper rate limit: try again", code=self.failure_code)
-        return super().submit(intent, client_order_id)
+        return super().submit(intent, client_order_id, **options)
 
 
 def make_engine(

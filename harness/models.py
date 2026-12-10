@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 
 QUOTE_ASSET = "USDT"
@@ -77,6 +77,21 @@ def _parse_expires_at(value) -> datetime:
         return datetime.fromisoformat(candidate)
     except ValueError:
         raise IntentValidationError("expires_at_not_iso8601") from None
+
+
+def expires_at_utc(value: str) -> datetime:
+    """expires_at → UTC aware datetime. 시간대 없는 값은 UTC 로 해석한다."""
+    moment = _parse_expires_at(value)
+    if moment.tzinfo is None or moment.utcoffset() is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment
+
+
+def intent_expired(intent: "OrderIntent", now: datetime) -> bool:
+    """만료 판정 — now >= expires_at 이면 만료. now 는 시간대가 있어야 한다."""
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now_must_be_timezone_aware")
+    return now >= expires_at_utc(intent.expires_at)
 
 
 @dataclass

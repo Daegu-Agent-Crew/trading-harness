@@ -1,8 +1,10 @@
 """bybit.py — Bybit V5 REST 어댑터 (BybitTestnetAdapter / BybitLiveAdapter).
 
 harness/exchange.py 의 ExchangeAdapter 프로토콜을 구현한다:
-- submit(intent, client_order_id, take_profit_pct=..., stop_loss_pct=...):
-  시장가 주문 송신(linear 의 경우 선택적 대칭 TP/SL 자동 부착) 후 즉시 상태 조회 → Fill 반환
+- submit(intent, client_order_id, take_profit_pct=..., stop_loss_pct=..., reduce_only=..., base_qty=...):
+  신규 진입은 intent.max_slippage_bps 로 가격 상한을 건 지정가 IOC(체결 안 된 잔량은
+  즉시 취소), 청산(reduce_only=True)은 체결 우선 시장가 + reduceOnly. linear 진입에는
+  선택적 대칭 TP/SL 자동 부착. 송신 후 상태 조회 → Fill 반환
 - order_report(client_order_id): 주문 상태 5분류 스냅샷(OrderReport | None)
 - order_status(client_order_id): 체결 영수증(Fill | None)
 - cancel_order(client_order_id): 취소 요청 → CancelAck
@@ -115,6 +117,25 @@ def quantize_qty(raw_qty: float, qty_step: float, min_qty: float) -> str:
     return f"{qty:.{decimals}f}"
 
 
+def quantize_limit_price(raw_price: float, tick_size: float | None, side: Side) -> str:
+    """슬리피지 상한 가격을 틱 단위로 맞춘다 — 상한을 넘지 않는 쪽으로 반올림.
+
+    매수 상한은 내림, 매도 하한은 올림 — 틱 반올림 때문에 허용 슬리피지를
+    넘는 가격에 체결되는 일이 없다.
+    """
+    if not math.isfinite(raw_price) or raw_price <= 0.0:
+        raise AdapterError("bybit_price_not_positive", retryable=False, code=110004)
+    tick = float(tick_size) if (tick_size is not None and tick_size > 0.0) else 0.01
+    if Side(side) is Side.BUY:
+        ticks = math.floor(raw_price / tick + 1e-9)
+    else:
+        ticks = math.ceil(raw_price / tick - 1e-9)
+    price = max(ticks * tick, tick)
+    tick_str = f"{tick:.12f}".rstrip("0").rstrip(".")
+    decimals = len(tick_str.split(".")[1]) if "." in tick_str else 0
+    return f"{price:.{decimals}f}"
+
+
 def quantize_price(raw_price: float, tick_size: float | None) -> str:
     """Round raw_price to nearest tick_size precision for TP/SL order attachment."""
     if not math.isfinite(raw_price) or raw_price <= 0.0:
@@ -125,6 +146,18 @@ def quantize_price(raw_price: float, tick_size: float | None) -> str:
     tick_str = f"{tick:.12f}".rstrip("0").rstrip(".")
     decimals = len(tick_str.split(".")[1]) if "." in tick_str else 0
     return f"{price:.{decimals}f}"
+
+
+@dataclass(frozen=True)
+class LivePosition:
+    """거래소가 보고한 열린 포지션 (size > 0 만)."""
+
+    symbol: str
+    side: Side
+    size: float
+    notional_usd: float
+    created_ms: int
+    leverage: float
 
 
 @dataclass(frozen=True)
@@ -186,10 +219,17 @@ class BybitAdapter:
         *,
         transport: HttpTransport | None = None,
         clock_ms: Callable[[], int] | None = None,
+        sleep: Callable[[float], None] | None = None,
+        report_poll_attempts: int = 3,
+        report_poll_interval_seconds: float = 0.3,
     ) -> None:
         self.config = config.validate()
         self._transport = transport or default_http_transport
         self._clock_ms = clock_ms or (lambda: int(time.time() * 1000))
+        # transport 를 주입한 테스트는 실제로 잠들지 않는다.
+        self._sleep = sleep or (time.sleep if transport is None else (lambda _s: None))
+        self._report_poll_attempts = max(1, int(report_poll_attempts))
+        self._report_poll_interval = max(0.0, float(report_poll_interval_seconds))
         self._symbol_by_client_id: dict[str, str] = {}
         self._requested_notional_by_client_id: dict[str, float] = {}
         self._instrument_cache: dict[str, InstrumentRules] = {}
@@ -312,6 +352,69 @@ class BybitAdapter:
         self._instrument_cache[symbol] = rules
         return rules
 
+    def get_account_equity(self) -> float:
+        """통합계좌 총자산(totalEquity, USD) — 드로다운·비중 검사의 기준."""
+        res = self._request(
+            "GET",
+            "/v5/account/wallet-balance",
+            params={"accountType": "UNIFIED"},
+            auth=True,
+        )
+        accts = res.get("list") or []
+        if not accts:
+            raise AdapterError("bybit_wallet_missing", retryable=True)
+        raw = accts[0].get("totalEquity")
+        equity = float(raw) if raw not in (None, "") else float("nan")
+        if not math.isfinite(equity) or equity < 0.0:
+            raise AdapterError("bybit_total_equity_invalid", retryable=True)
+        return equity
+
+    def get_positions(self, symbol: str | None = None) -> list[LivePosition]:
+        """열린 포지션 목록 (linear/inverse). size 0 인 행은 제외한다."""
+        if self.config.category == "spot":
+            raise AdapterError("bybit_positions_not_supported_for_spot", retryable=False)
+        params: dict[str, Any] = {"category": self.config.category, "limit": 200}
+        if symbol:
+            params["symbol"] = symbol
+        else:
+            params["settleCoin"] = "USDT"
+        res = self._request("GET", "/v5/position/list", params=params, auth=True)
+        positions: list[LivePosition] = []
+        for row in res.get("list") or []:
+            size = float(row.get("size") or 0.0)
+            if size <= 0.0:
+                continue
+            raw_side = str(row.get("side") or "")
+            if raw_side not in ("Buy", "Sell"):
+                raise AdapterError(f"bybit_position_side_unknown:{raw_side}", retryable=False)
+            positions.append(
+                LivePosition(
+                    symbol=str(row.get("symbol")),
+                    side=Side.BUY if raw_side == "Buy" else Side.SELL,
+                    size=size,
+                    notional_usd=abs(float(row.get("positionValue") or 0.0)),
+                    created_ms=int(row.get("createdTime") or 0),
+                    leverage=float(row.get("leverage") or 1.0),
+                )
+            )
+        return positions
+
+    def get_symbol_leverage(self, symbol: str) -> float:
+        """심볼에 설정된 레버리지 — 포지션이 없어도 position/list 가 설정값을 준다."""
+        res = self._request(
+            "GET",
+            "/v5/position/list",
+            params={"category": self.config.category, "symbol": symbol},
+            auth=True,
+        )
+        rows = res.get("list") or []
+        if not rows:
+            raise AdapterError(f"bybit_leverage_missing:{symbol}", retryable=True)
+        lev = float(rows[0].get("leverage") or 0.0)
+        if not math.isfinite(lev) or lev <= 0.0:
+            raise AdapterError(f"bybit_leverage_invalid:{symbol}", retryable=True)
+        return lev
+
     def get_wallet_balance(self, coin: str = "USDT") -> float:
         res = self._request(
             "GET",
@@ -347,6 +450,31 @@ class BybitAdapter:
         # Bybit returns newest first -> reverse to chronological order
         return [float(r[4]) for r in reversed(rows)]
 
+    def get_closed_klines(
+        self, symbol: str, interval: str = "60", limit: int = 200
+    ) -> list[tuple[int, float]]:
+        """완성된 봉만 (시작시각 ms, 종가) 시간순으로 — 진행 중인 봉은 버린다.
+
+        Bybit 은 가장 최신 행에 아직 닫히지 않은 봉을 준다. 그 종가는 계속 바뀌므로
+        신호·검증에 쓰면 같은 시간 안에서도 판단이 흔들린다.
+        """
+        res = self._request(
+            "GET",
+            "/v5/market/kline",
+            params={
+                "category": self.config.category,
+                "symbol": symbol,
+                "interval": interval,
+                "limit": limit,
+            },
+            auth=False,
+        )
+        rows = res.get("list") or []
+        if len(rows) < 2:
+            raise AdapterError(f"bybit_klines_empty:{symbol}", retryable=True)
+        chronological = [(int(r[0]), float(r[4])) for r in reversed(rows)]
+        return chronological[:-1]
+
     # -- ExchangeAdapter Interface -----------------------------------------
 
     def submit(
@@ -356,31 +484,50 @@ class BybitAdapter:
         *,
         take_profit_pct: float | None = None,
         stop_loss_pct: float | None = None,
+        reduce_only: bool = False,
+        base_qty: float | None = None,
     ) -> Fill:
         intent.validate()
         rules = self.get_instrument_rules(intent.symbol)
         price = self.get_ticker_price(intent.symbol)
-        raw_qty = float(intent.notional_usd) / price
+        if base_qty is not None:
+            # 헤지·청산은 수량으로 맞춘다 — 금액/가격 환산은 레그마다 어긋난다.
+            raw_qty = float(base_qty)
+        else:
+            raw_qty = float(intent.notional_usd) / price
         qty_str = quantize_qty(raw_qty, rules.qty_step, rules.min_order_qty)
 
         side_enum = Side(intent.side)
         side_str = "Buy" if side_enum == Side.BUY else "Sell"
         self._symbol_by_client_id[client_order_id] = intent.symbol
-        self._requested_notional_by_client_id[client_order_id] = float(intent.notional_usd)
+        self._requested_notional_by_client_id[client_order_id] = float(qty_str) * price
 
         body: dict[str, Any] = {
             "category": self.config.category,
             "symbol": intent.symbol,
             "side": side_str,
-            "orderType": "Market",
             "qty": qty_str,
             "orderLinkId": client_order_id,
         }
-        if self.config.category == "spot":
-            body["marketUnit"] = "baseCoin"
+        if reduce_only:
+            # 청산은 체결 우선(시장가). reduceOnly 가 있으면 포지션이 이미 닫혀 있을 때
+            # 거래소가 거부한다 — 반대 방향 포지션이 새로 열리지 않는다.
+            body["orderType"] = "Market"
+            if self.config.category in ("linear", "inverse"):
+                body["reduceOnly"] = True
+            elif self.config.category == "spot":
+                body["marketUnit"] = "baseCoin"
+        else:
+            # 신규 진입은 intent.max_slippage_bps 를 가격 상한으로 쓰는 지정가 IOC.
+            # 상한 안에서 체결되지 않은 잔량은 즉시 취소된다(호가가 얇을 때 보호).
+            slip = float(intent.max_slippage_bps) / 10_000.0
+            raw_limit = price * (1.0 + slip) if side_enum == Side.BUY else price * (1.0 - slip)
+            body["orderType"] = "Limit"
+            body["timeInForce"] = "IOC"
+            body["price"] = quantize_limit_price(raw_limit, rules.tick_size, side_enum)
 
-        # Attach symmetric or custom TP/SL on linear perp orders (MarkPrice triggered)
-        if self.config.category == "linear" and (
+        # Attach symmetric or custom TP/SL on linear perp entries (MarkPrice triggered)
+        if self.config.category == "linear" and not reduce_only and (
             take_profit_pct is not None or stop_loss_pct is not None
         ):
             if take_profit_pct is not None:
@@ -399,7 +546,13 @@ class BybitAdapter:
 
         self._request("POST", "/v5/order/create", body=body, auth=True)
 
-        report = self.order_report(client_order_id)
+        report = None
+        for attempt in range(self._report_poll_attempts):
+            report = self.order_report(client_order_id)
+            if report is not None:
+                break
+            if attempt + 1 < self._report_poll_attempts:
+                self._sleep(self._report_poll_interval)
         if report is not None:
             fill = report.to_fill()
             if fill is not None:

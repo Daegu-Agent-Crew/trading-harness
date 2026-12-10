@@ -16,6 +16,9 @@
 - Engine.run 단일 진입점 (HALT → 동결 → risk → filters → 페어) + 롤백 실패 시 즉시 HALT.lock
 - 부분 체결 동기화 (leg2·롤백 수량 = 실제 체결분) · Cancel-Confirm (5분류 확인 후에만 확정)
 - 현물 10024 읽기 전용 진단 (harness/diagnostics.py)
+- 방향성(단일 레그) 주문도 단일 진입점 `harness/single.py` DirectionalEngine 경유 (HALT → 동결 → 만료 → 리스크 → 필터 → 영속 멱등). `scripts/run_proper_barrier.py`는 어댑터를 직접 부르지 않는다
+- 헤지 중립·롤백은 기초자산 수량 기준 · 청산 주문(롤백·브레이커·시간 만료)은 reduce-only · 신규 진입은 `max_slippage_bps` 가격 상한 지정가 IOC
+- 송신 후 주문 상태를 확인할 수 없으면 '체결 0'으로 단정하지 않고 HALT.lock
 - CI: gitleaks 시크릿 스캔 + 경계값 테스트 — **코드보다 먼저 구축**
 
 ## 단계 (docs/HARNESS-PLAN.md v2)

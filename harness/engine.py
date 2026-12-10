@@ -25,12 +25,13 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Callable, Mapping
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING, Callable, Iterable, Mapping
 
 from harness.errors import ErrorClass, ErrorEvent
 from harness.filters import AllowAllFilter, BlockedLedger, FilterDecision
 from harness.idempotency import DurableIntentStore, Reservation
-from harness.models import OrderIntent, is_usdt_pair
+from harness.models import OrderIntent, intent_expired, is_usdt_pair
 from harness.risk import MAX_LEVERAGE, SYMBOL_WEIGHT_CAP, leverage_violation, symbol_weight_violation
 from harness.shadow import ShadowTracker
 
@@ -143,6 +144,50 @@ class AccountState:
         return self
 
 
+def risk_rejection(
+    intents: Iterable[OrderIntent],
+    account: AccountState,
+    *,
+    symbol_cap: float = SYMBOL_WEIGHT_CAP,
+    max_leverage: float = MAX_LEVERAGE,
+) -> "EngineResult | None":
+    """리스크 게이트 (Engine·DirectionalEngine 공용) — 레버리지·심볼 비중 상한."""
+    if leverage_violation(account.leverage, max_leverage):
+        return EngineResult(
+            status="rejected",
+            rejected_by="risk",
+            rule_id="risk_leverage_cap",
+            reason="leverage>" + str(max_leverage),
+        )
+    for leg in intents:
+        exposure = float(account.exposure_usd.get(leg.symbol, 0.0))
+        if symbol_weight_violation(
+            float(leg.notional_usd), exposure, account.equity_usd, symbol_cap
+        ):
+            return EngineResult(
+                status="rejected",
+                rejected_by="risk",
+                rule_id="risk_symbol_weight_cap",
+                reason=leg.symbol,
+            )
+    return None
+
+
+def expiry_rejection(
+    intents: Iterable[OrderIntent], now: datetime
+) -> "EngineResult | None":
+    """만료 게이트 — expires_at 이 지난 인텐트는 예약·송신 없이 거절한다."""
+    for leg in intents:
+        if intent_expired(leg, now):
+            return EngineResult(
+                status="rejected",
+                rejected_by="expiry",
+                rule_id="intent_expired",
+                reason=leg.idempotency_key + ":" + leg.expires_at,
+            )
+    return None
+
+
 @dataclass(frozen=True)
 class EngineResult:
     """Engine.run 결과 — 실행(executed) 또는 게이트 거절(rejected)."""
@@ -186,6 +231,7 @@ class Engine:
         alert: Callable[[ErrorEvent], None] | None = None,
         blocked_ledger: BlockedLedger | None = None,
         shadow_tracker: ShadowTracker | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         from harness.breaker import CircuitBreaker, HaltLock
         from harness.pair import PairExecutor
@@ -221,6 +267,7 @@ class Engine:
         self._alert = alert
         self._blocked_ledger = blocked_ledger
         self._shadow_tracker = shadow_tracker
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
 
     # -- 공개 API ---------------------------------------------------------
 
@@ -245,6 +292,12 @@ class Engine:
 
         # 2) 브레이커 진입 동결 (STAGE1/2/SETTLED). check_entry 도 lock 을 재확인한다.
         self._breaker.check_entry()
+
+        # 2.5) 만료 — 아직 시작 안 한 페어만. 시작된 페어는 헤지·롤백을 끝까지 이어간다.
+        if not self._pairs.has_record(spec):
+            expired = expiry_rejection((spec.leg1, spec.leg2), self._clock())
+            if expired is not None:
+                return expired
 
         # 3) risk — 레버리지 상한, 심볼 비중 상한. 위반이면 예약 전에 거절.
         rejection = self._risk_rejection(spec, account)
@@ -319,25 +372,12 @@ class Engine:
     def _risk_rejection(
         self, spec: "PairSpec", account: AccountState
     ) -> EngineResult | None:
-        if leverage_violation(account.leverage, self._max_leverage):
-            return EngineResult(
-                status="rejected",
-                rejected_by="risk",
-                rule_id="risk_leverage_cap",
-                reason="leverage>" + str(self._max_leverage),
-            )
-        for leg in (spec.leg1, spec.leg2):
-            exposure = float(account.exposure_usd.get(leg.symbol, 0.0))
-            if symbol_weight_violation(
-                float(leg.notional_usd), exposure, account.equity_usd, self._symbol_cap
-            ):
-                return EngineResult(
-                    status="rejected",
-                    rejected_by="risk",
-                    rule_id="risk_symbol_weight_cap",
-                    reason=leg.symbol,
-                )
-        return None
+        return risk_rejection(
+            (spec.leg1, spec.leg2),
+            account,
+            symbol_cap=self._symbol_cap,
+            max_leverage=self._max_leverage,
+        )
 
     def _engage_halt(self, reason: str, details: dict) -> None:
         self._halt.engage(

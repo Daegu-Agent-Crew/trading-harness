@@ -44,7 +44,7 @@ def make_intent(key: str, side: str = "buy", notional: float = 100.0, **override
         side=side,
         notional_usd=notional,
         max_slippage_bps=50,
-        expires_at="2026-12-31T00:00:00+00:00",
+        expires_at="2099-12-31T00:00:00+00:00",
         idempotency_key=key,
     )
     base.update(overrides)
@@ -106,11 +106,11 @@ class TestHappyPath:
 
         real_submit = adapter.submit
 
-        def probing_submit(intent, client_order_id):
+        def probing_submit(intent, client_order_id, **options):
             if intent.idempotency_key == spec.leg2.idempotency_key:
                 # 2차 송신 시점에는 이미 LEG1_FILLED 가 저장소에 있어야 한다
                 states_seen.append(pairs.get(pair_id).state)
-            return real_submit(intent, client_order_id)
+            return real_submit(intent, client_order_id, **options)
 
         adapter.submit = probing_submit
         executor.execute_pair(spec)
@@ -173,8 +173,8 @@ class TestImmediateRollback:
         adapter = PaperAdapter()
         real_submit = adapter.submit
 
-        def flaky_submit(intent, client_order_id):
-            fill = real_submit(intent, client_order_id)
+        def flaky_submit(intent, client_order_id, **options):
+            fill = real_submit(intent, client_order_id, **options)
             if intent.idempotency_key == "fc-flaky-a":
                 raise AdapterError("paper_timeout_after_fill", retryable=True)
             return fill

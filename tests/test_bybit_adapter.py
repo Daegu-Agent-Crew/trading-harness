@@ -27,7 +27,7 @@ def _make_intent(notional: float = 100.0, key: str = "pb-btcusdt-001") -> OrderI
         side=Side.BUY,
         notional_usd=notional,
         max_slippage_bps=25,
-        expires_at="2026-12-31T00:00:00+00:00",
+        expires_at="2099-12-31T00:00:00+00:00",
         idempotency_key=key,
     ).validate()
 
