@@ -1,0 +1,22 @@
+# 프로퍼 배리어 페이퍼 — Termux 운영
+
+**정의:** PR [#3](https://github.com/Daegu-Agent-Crew/trading-harness/pull/3)·[#4](https://github.com/Daegu-Agent-Crew/trading-harness/pull/4)·[#5](https://github.com/Daegu-Agent-Crew/trading-harness/pull/5)의 `proper_barrier` 전략을 실제 Bybit 메인넷 공개 시세로 평가하되, 주문·취소·계좌 조회·API 키 사용이 전혀 없는 별도 모의 장부. 기존 실시간 매매와 기존 `scripts/run_proper_barrier.py`는 그대로 둔다. Testnet은 사용하지 않는다.
+
+## 실행
+
+```sh
+cd ~/.openclaw/workspace/trading-harness
+python3 scripts/run_proper_barrier_paper.py --once
+python3 scripts/run_proper_barrier_paper.py --symbol BTCUSDT --interval 30
+```
+
+`--once`는 공개 API 1회 조회·평가 후 종료한다. 두 번째 명령은 전경에서 30초마다 조회하며 `Ctrl-C`로 종료한다. `--symbol ETHUSDT` 가능. 별도 Termux 세션에서 실행하고 절전 중 연속 구동이 필요하면 `termux-wake-lock`을 사용한다. 자동 크론·서비스 등록은 하지 않았다. 출력은 한 줄 JSON이며 `mode=PUBLIC_PAPER_ONLY`, `OPEN/HOLD/CLOSE/WAIT/HALT`와 이유·추정 자산을 표시한다. `DATA_ERROR`는 해당 주기 장부를 변경하지 않고 다음 주기에 재시도한다. 기본 장부는 `.paper/proper_barrier.sqlite3`이며 Git에서 제외한다. **심볼별 별도 DB**를 사용한다. 자본·전략 파라미터를 바꿀 때도 `--db`로 새 파일을 지정한다.
+
+## 적용 범위와 판정
+
+- PR #3: `propose_intent`의 proper-bet 포지션 크기·노벳존, BTC/ETH USDT, 대칭 ±2% 장벽. PR #5: 국면별 `p_up`, 200개 요청 1시간봉의 워크포워드 Brier 우위 게이트, Mark Price TP/SL. PR #4: Bybit V5의 **공개 시세 조회 형식만** 사용하며, 서명·주문 어댑터는 호출하지 않는다.
+- 현재 진행 중인 봉은 제외하고 **마지막 완성된 1시간봉당 최대 1회 진입**한다. 단일 심볼·동시 최대 1포지션, 최대 주문액은 초기 자본의 20% 이하. 포지션은 Mark Price 장벽 또는 24시간 제한에 도달하면 당시 공개 최우선 호가에 가상 청산한다. 장벽 가격에 체결됐다고 가정하지 않는다.
+- 진입·청산에 각각 지정 방향 최우선 호가 + 추가 슬리피지 5bp, 수수료 5.5bp를 적용한다. 왕복 예상 펀딩 비용 3bp를 청산/평가 시 한 번만 차감한다. **실제 펀딩 정산·거래소 체결 결과가 아니므로 모든 손익은 추정치다.** 호가 깊이·부분체결·지연·청산/강제감소는 모사하지 않는다.
+- 원금 대비 추정 자산 -5% 도달 시 현재 호가로 가상 포지션을 닫고 SQLite `halt`를 래치한다. 자동 재진입하지 않는다. 복구는 원인 검토 후 새 DB를 사용하는 방식으로만 한다. 재시작해도 동일 완료 봉의 재진입·중복 정산은 없다.
+
+검증: `python3 -m pytest tests/ -q`. 공개 API 스모크: `python3 scripts/run_proper_barrier_paper.py --once --db .paper/smoke.sqlite3`. BTCUSDT 예시가 `brier_gate_blocked`로 나오면 정상적인 진입 거절이다. [Bybit V5 ticker](https://bybit-exchange.github.io/docs/v5/market/tickers)·[kline](https://bybit-exchange.github.io/docs/v5/market/kline) 문서 기준.

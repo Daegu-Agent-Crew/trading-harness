@@ -1,0 +1,91 @@
+"""Offline regression for live-data paper bookkeeping and safety boundaries."""
+from __future__ import annotations
+
+import math
+
+import pytest
+
+from scripts.run_proper_barrier_paper import HOUR_MS, MarketFrame, PaperBook, fetch_frame
+from strategies.proper_barrier import BarrierConfig
+
+NOW = 1_800_000_000_000
+
+
+def frame(*, mark=100.0, bid=99.99, ask=100.01, quote_ms=NOW, closed_bar_ms=NOW):
+    closes = tuple(100 + math.sin(i * 0.45) * 3 for i in range(199))
+    return MarketFrame("BTCUSDT", quote_ms, closed_bar_ms, closes, bid, ask, mark, 0.0)
+
+
+def test_restarts_do_not_duplicate_signal_and_mark_stop_exits(tmp_path):
+    db = tmp_path / "book.db"
+    cfg = BarrierConfig(max_notional_usd=100)
+    book = PaperBook(db, cfg, 1000)
+    first = book.tick(frame(), NOW)
+    assert first["action"] == "OPEN"
+    assert book.tick(frame(), NOW)["action"] == "HOLD"
+    book.db.close()
+    book = PaperBook(db, cfg, 1000)
+    # Oscillating fixture produces a short; adverse mark movement crosses the SL.
+    adverse = frame(mark=103, bid=102.99, ask=103.01)
+    closed = book.tick(adverse, NOW)
+    assert closed["action"] == "CLOSE"
+    assert closed["reason"] == "stop_loss_mark"
+    assert closed["realized_est_usd"] < 0
+    assert book.tick(adverse, NOW)["reason"] == "bar_already_evaluated"
+    assert book.db.execute("SELECT COUNT(*) FROM trades").fetchone()[0] == 1
+
+
+def test_stale_quote_rejected_without_book_mutation(tmp_path):
+    book = PaperBook(tmp_path / "book.db", BarrierConfig(), 1000)
+    with pytest.raises(ValueError, match="stale_quote"):
+        book.tick(frame(quote_ms=NOW - 61_000), NOW)
+    assert book.db.execute("SELECT COUNT(*) FROM trades").fetchone()[0] == 0
+
+
+def test_drawdown_latches_halt_and_prevents_restart(tmp_path):
+    db = tmp_path / "book.db"
+    cfg = BarrierConfig(max_notional_usd=200)
+    book = PaperBook(db, cfg, 1000)
+    assert book.tick(frame(), NOW)["action"] == "OPEN"
+    # Price gap beyond the stop: fill is at the observed ask, not the stop threshold.
+    result = book.tick(frame(mark=250, bid=249.99, ask=250.01), NOW)
+    assert result["halted"] is True
+    assert result["open"] is False
+    book.db.close()
+    book = PaperBook(db, cfg, 1000)
+    assert book.halted()
+    with pytest.raises(RuntimeError, match="paper_book_halted"):
+        book.tick(frame(), NOW)
+
+
+def test_new_candle_required_before_reentry(tmp_path):
+    book = PaperBook(tmp_path / "book.db", BarrierConfig(max_notional_usd=100), 1000)
+    assert book.tick(frame(), NOW)["action"] == "OPEN"
+    book.tick(frame(mark=103, bid=102.99, ask=103.01), NOW)
+    next_frame = frame(quote_ms=NOW + HOUR_MS, closed_bar_ms=NOW + HOUR_MS)
+    assert book.tick(next_frame, NOW + HOUR_MS)["action"] == "OPEN"
+
+
+def test_public_fetch_uses_closed_candle_only(monkeypatch):
+    from scripts import run_proper_barrier_paper as mod
+    start = NOW - HOUR_MS
+    calls = []
+
+    def fake_get(path, params):
+        calls.append(path)
+        if path.endswith("tickers"):
+            return {"retCode": 0, "time": NOW, "result": {"list": [{"symbol": "BTCUSDT", "bid1Price": "99", "ask1Price": "101", "markPrice": "100", "fundingRate": "0.0001"}]}}
+        return {"retCode": 0, "result": {"list": [[str(NOW), "0", "0", "0", "999", "0", "0"],
+                                                 [str(start), "0", "0", "0", "100", "0", "0"]]}}
+
+    monkeypatch.setattr(mod, "_public_get", fake_get)
+    result = fetch_frame("BTCUSDT", NOW)
+    assert result.closes == (100.0,)
+    assert calls == ["/v5/market/tickers", "/v5/market/kline"]
+
+
+def test_separate_symbol_requires_separate_account_db(tmp_path):
+    path = tmp_path / "book.db"
+    PaperBook(path, BarrierConfig(symbol="BTCUSDT"), 1000).db.close()
+    with pytest.raises(ValueError, match="one_symbol_per_paper_db"):
+        PaperBook(path, BarrierConfig(symbol="ETHUSDT"), 1000)
