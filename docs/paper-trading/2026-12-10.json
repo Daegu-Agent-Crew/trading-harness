@@ -1,0 +1,17 @@
+{
+  "date": "2026-12-10",
+  "observed_at": null,
+  "mode": "paper",
+  "capital": 10000.0,
+  "x": {
+    "realized_equity": 10140.62,
+    "mark_to_market_equity": 10060.78,
+    "closed": 133,
+    "wins": 70,
+    "open": 3
+  },
+  "c": {
+    "closed": 2,
+    "open": 1
+  }
+}
