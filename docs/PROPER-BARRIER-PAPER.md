@@ -12,6 +12,10 @@ python3 scripts/run_proper_barrier_paper.py --symbol BTCUSDT --interval 30
 
 `--once`는 공개 API 1회 조회·평가 후 종료한다. 두 번째 명령은 전경에서 30초마다 조회하며 `Ctrl-C`로 종료한다. `--symbol ETHUSDT` 가능. 별도 Termux 세션에서 실행하고 절전 중 연속 구동이 필요하면 `termux-wake-lock`을 사용한다. 자동 크론·서비스 등록은 하지 않았다. 출력은 한 줄 JSON이며 `mode=PUBLIC_PAPER_ONLY`, `OPEN/HOLD/CLOSE/WAIT/HALT`와 이유·추정 자산을 표시한다. `DATA_ERROR`는 해당 주기 장부를 변경하지 않고 다음 주기에 재시도한다. 기본 장부는 `.paper/proper_barrier.sqlite3`이며 Git에서 제외한다. **심볼별 별도 DB**를 사용한다. 자본·전략 파라미터를 바꿀 때도 `--db`로 새 파일을 지정한다.
 
+**상승확률 관측:** 유효한 공개 시세를 받을 때마다 `p_up`(상승 장벽 우선 도달에 대한 모델 추정치), 국면·추세·펀딩 기울기, `shadow_side`와 Brier 상세값을 계산·출력한다. `brier_passed=false`여도 관측 확률을 기록하지만 **가상 진입은 기존처럼 차단**한다. `shadow_side`는 거래 제안이 아니라 관측값이다. 모델은 경험적으로 보정된 확률로 입증되지 않았으며, 논문 arXiv:2607.06166의 예측시장 계약 가격 `q`가 아닌 고정 `q=0.5`를 쓰는 선물 적응 실험이다. 따라서 논문의 수익 보장은 이 페이퍼에 적용되지 않는다.
+
+**로그 제한:** 모든 주기 결과와 데이터 오류는 `.paper/proper-barrier.jsonl`에 JSONL로 남긴다(`--log`로 변경 가능). 현재 파일 20,000,000바이트와 백업 4개를 회전시켜 **총 100,000,000바이트 이하**로 유지한다. 오래된 로그는 자동으로 순환 제거되므로 장기 연구용 아카이브가 필요하면 별도 보관 정책을 마련해야 한다.
+
 ## 적용 범위와 판정
 
 - PR #3: `propose_intent`의 proper-bet 포지션 크기·노벳존, BTC/ETH USDT, 대칭 ±2% 장벽. PR #5: 국면별 `p_up`, 200개 요청 1시간봉의 워크포워드 Brier 우위 게이트, Mark Price TP/SL. PR #4: Bybit V5의 **공개 시세 조회 형식만** 사용하며, 서명·주문 어댑터는 호출하지 않는다.
