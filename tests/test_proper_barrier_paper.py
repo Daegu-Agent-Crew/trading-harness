@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import math
+import json
 
 import pytest
 
-from scripts.run_proper_barrier_paper import HOUR_MS, MarketFrame, PaperBook, fetch_frame
+from scripts.run_proper_barrier_paper import HOUR_MS, MarketFrame, PaperBook, fetch_frame, make_record_logger
 from strategies.proper_barrier import BarrierConfig
 
 NOW = 1_800_000_000_000
@@ -89,3 +90,31 @@ def test_separate_symbol_requires_separate_account_db(tmp_path):
     PaperBook(path, BarrierConfig(symbol="BTCUSDT"), 1000).db.close()
     with pytest.raises(ValueError, match="one_symbol_per_paper_db"):
         PaperBook(path, BarrierConfig(symbol="ETHUSDT"), 1000)
+
+
+def test_blocked_gate_still_records_funding_aware_shadow_probability(tmp_path):
+    book = PaperBook(tmp_path / "book.db", BarrierConfig(), 1000)
+    flat = MarketFrame("BTCUSDT", NOW, NOW, (100.0,) * 199,
+                       99.99, 100.01, 100.0, 0.001)
+    result = book.tick(flat, NOW)
+    assert result["action"] == "WAIT"
+    assert result["reason"] == "brier_gate_blocked"
+    assert result["brier_passed"] is False
+    assert result["p_up"] < 0.5  # live funding tilt is still evaluated
+    assert result["shadow_side"] == "sell"
+    assert result["brier_samples"] >= 10
+    assert book.db.execute("SELECT COUNT(*) FROM trades").fetchone()[0] == 0
+
+
+def test_detailed_log_rotates_under_total_budget(tmp_path):
+    path = tmp_path / "paper.jsonl"
+    logger = make_record_logger(path, segment_bytes=200, backups=4)
+    for n in range(30):
+        logger.info(json.dumps({"n": n, "padding": "x" * 70}))
+    for handler in logger.handlers:
+        handler.flush()
+        handler.close()
+    files = list(tmp_path.glob("paper.jsonl*"))
+    assert len(files) <= 5
+    assert sum(p.stat().st_size for p in files) <= 1000
+    assert json.loads(path.read_text().splitlines()[-1])["n"] == 29

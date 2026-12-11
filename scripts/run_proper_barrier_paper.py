@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
+from logging.handlers import RotatingFileHandler
 import math
 import sqlite3
 import sys
@@ -26,6 +28,30 @@ HOUR_MS = 3_600_000
 MAX_QUOTE_AGE_MS = 60_000
 FEE_PER_SIDE = 0.00055  # 11 bps round trip, VIP-0 assumption
 SLIP_PER_SIDE = 0.0005  # 10 bps round trip, conservative model
+LOG_SEGMENT_BYTES = 20_000_000
+LOG_BACKUPS = 4  # current + four backups = at most 100,000,000 bytes
+
+
+def make_record_logger(path: Path, *, segment_bytes: int = LOG_SEGMENT_BYTES,
+                       backups: int = LOG_BACKUPS) -> logging.Logger:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    logger = logging.getLogger(f"proper_barrier_paper:{path.resolve()}")
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    for old in logger.handlers:
+        old.close()
+        logger.removeHandler(old)
+    handler = RotatingFileHandler(path, maxBytes=segment_bytes, backupCount=backups,
+                                  encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    logger.addHandler(handler)
+    return logger
+
+
+def emit_record(record: dict, logger: logging.Logger) -> None:
+    line = json.dumps(record, ensure_ascii=False, sort_keys=True)
+    logger.info(line)
+    print(line, flush=True)
 
 
 def _positive(value: object, name: str) -> float:
@@ -142,12 +168,18 @@ class PaperBook:
         frame.validate(now_ms)
         if frame.symbol != self.cfg.symbol:
             raise ValueError("paper_book_symbol_mismatch")
+        # Shadow forecast is observable even when the entry gate blocks trading.
+        report = validate_brier_edge(frame.closes, barrier_pct=self.cfg.barrier_pct,
+                                     max_hold_bars=self.cfg.max_hold_bars)
+        estimate = predict_barrier_up_prob(frame.closes, funding_rate=frame.funding_rate)
+        shadow_intent = propose_intent(estimate.p_up, self.cfg,
+                                       idempotency_key=f"paper-{self.cfg.symbol}-{frame.closed_bar_ms}")
         self.db.execute("BEGIN IMMEDIATE")
         try:
             if self.halted():
                 raise RuntimeError("paper_book_halted")
             trade = self.db.execute("SELECT * FROM trades WHERE symbol=? AND status='OPEN'", (self.cfg.symbol,)).fetchone()
-            action, reason, brier_gap = "HOLD" if trade else "WAIT", "", None
+            action, reason = "HOLD" if trade else "WAIT", ""
             if trade:
                 direction = 1 if trade["side"] == Side.BUY.value else -1
                 mark_move = direction * (frame.mark / trade["entry_mark"] - 1)
@@ -165,15 +197,10 @@ class PaperBook:
                 if prior:
                     reason = "bar_already_evaluated"
                 else:
-                    report = validate_brier_edge(frame.closes, barrier_pct=self.cfg.barrier_pct,
-                                                 max_hold_bars=self.cfg.max_hold_bars)
-                    brier_gap = report.brier_gap
                     if not report.passed:
                         reason = "brier_gate_blocked"
                     else:
-                        estimate = predict_barrier_up_prob(frame.closes, funding_rate=frame.funding_rate)
-                        intent = propose_intent(estimate.p_up, self.cfg,
-                                                idempotency_key=f"paper-{self.cfg.symbol}-{frame.closed_bar_ms}")
+                        intent = shadow_intent
                         if intent is None:
                             reason = "no_bet_zone"
                         elif symbol_weight_violation(intent.notional_usd, 0, self.capital):
@@ -206,7 +233,18 @@ class PaperBook:
             self.db.commit()
             return {"mode": "PUBLIC_PAPER_ONLY", "action": action, "reason": reason,
                     "symbol": self.cfg.symbol, "bar_ms": frame.closed_bar_ms,
-                    "brier_gap": brier_gap, "equity_est_usd": round(self.capital + realized + unrealized, 4),
+                    "observed_ms": now_ms, "quote_ms": frame.quote_ms,
+                    "bid": frame.bid, "ask": frame.ask, "mark": frame.mark,
+                    "funding_rate": frame.funding_rate,
+                    "p_up": estimate.p_up, "regime": estimate.regime,
+                    "trend_z": estimate.trend_z, "fade_z": estimate.fade_z,
+                    "funding_tilt": estimate.funding_tilt,
+                    "shadow_side": shadow_intent.side.value if shadow_intent else None,
+                    "shadow_notional_usd": shadow_intent.notional_usd if shadow_intent else None,
+                    "brier_samples": report.samples, "brier_model_score": report.model_brier,
+                    "brier_baseline_score": report.baseline_brier, "brier_gap": report.brier_gap,
+                    "brier_passed": report.passed,
+                    "equity_est_usd": round(self.capital + realized + unrealized, 4),
                     "realized_est_usd": round(realized, 4), "unrealized_est_usd": round(unrealized, 4),
                     "open": bool(trade), "halted": self.halted()}
         except Exception:
@@ -222,6 +260,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--barrier-pct", type=float, default=0.02)
     parser.add_argument("--interval", type=int, default=30, help="poll seconds, minimum 15")
     parser.add_argument("--db", type=Path, default=Path(".paper/proper_barrier.sqlite3"))
+    parser.add_argument("--log", type=Path, default=Path(".paper/proper-barrier.jsonl"),
+                        help="rotated detailed JSONL (20 MB x 5 files = 100 MB max)")
     parser.add_argument("--once", action="store_true")
     args = parser.parse_args(argv)
     if args.interval < 15:
@@ -231,19 +271,22 @@ def main(argv: list[str] | None = None) -> int:
         book = PaperBook(args.db, cfg, args.capital)
     except ValueError as exc:
         parser.error(str(exc))
+    logger = make_record_logger(args.log)
     while True:
         if book.halted():
-            print(json.dumps({"mode": "PUBLIC_PAPER_ONLY", "action": "HALT", "reason": "drawdown_5pct"}), flush=True)
+            emit_record({"mode": "PUBLIC_PAPER_ONLY", "action": "HALT", "reason": "drawdown_5pct",
+                         "observed_ms": int(time.time() * 1000)}, logger)
             return 2
         try:
             now_ms = int(time.time() * 1000)
             frame = fetch_frame(args.symbol, now_ms)
             result = book.tick(frame, int(time.time() * 1000))
-            print(json.dumps(result, ensure_ascii=False), flush=True)
+            emit_record(result, logger)
             if result["halted"]:
                 return 2
         except (OSError, ValueError, KeyError, IndexError, RuntimeError) as exc:
-            print(json.dumps({"mode": "PUBLIC_PAPER_ONLY", "action": "DATA_ERROR", "reason": str(exc)}), flush=True)
+            emit_record({"mode": "PUBLIC_PAPER_ONLY", "action": "DATA_ERROR", "reason": str(exc),
+                         "observed_ms": int(time.time() * 1000)}, logger)
             if args.once:
                 return 1
         if args.once:
