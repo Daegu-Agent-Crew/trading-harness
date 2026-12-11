@@ -204,6 +204,7 @@ def main(argv: list[str] | None = None, *, adapter_factory=None, clock=None) -> 
         adapter=adapter,
         halt=halt,
         filters=FilterChain(()),
+        clock=clock,
     )
 
     # -- 서킷브레이커: 실제 자산 vs 초기 원금 -----------------------------------
