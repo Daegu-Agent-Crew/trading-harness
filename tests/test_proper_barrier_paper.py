@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from scripts.run_proper_barrier_paper import HOUR_MS, MarketFrame, PaperBook, fetch_frame, make_record_logger
+from scripts.run_proper_barrier_paper import HOUR_MS, MarketFrame, PaperBook, fetch_frame, make_record_logger, send_discord_alert
 from scripts.report_proper_barrier_paper import brier_summary
 from strategies.proper_barrier import BarrierConfig
 
@@ -131,3 +131,66 @@ def test_brier_report_interprets_negative_score_direction():
     record.update(brier_model_score=-0.24, brier_gap=0.01, brier_passed=True)
     _, judgment = brier_summary(record)
     assert "기준보다 나아" in judgment and "게이트 통과" in judgment
+
+
+def test_discord_alert_strict_threshold_cooldown_and_restart(tmp_path):
+    path = tmp_path / "book.db"
+    cfg = BarrierConfig()
+    book = PaperBook(path, cfg, 1000)
+    sent = []
+
+    def sender(channel, message):
+        sent.append((channel, message))
+        return str(len(sent))
+
+    def result(probability, when):
+        return {"p_up": probability, "observed_ms": when,
+                "brier_passed": False, "action": "WAIT"}
+
+    assert book.maybe_alert(result(0.55, NOW), "123", sender) is None
+    assert book.maybe_alert(result(0.550001, NOW), "123", sender)["action"] == "ALERT_SENT"
+    assert "Brier 게이트 미통과" in sent[0][1]
+    assert book.maybe_alert(result(0.7, NOW + 1_799_999), "123", sender) is None
+    book.db.close()
+    book = PaperBook(path, cfg, 1000)
+    assert book.maybe_alert(result(0.7, NOW + 1_799_999), "123", sender) is None
+    assert book.maybe_alert(result(0.7, NOW + 1_800_000), "123", sender)
+    assert len(sent) == 2
+
+
+def test_failed_discord_alert_does_not_start_cooldown(tmp_path):
+    book = PaperBook(tmp_path / "book.db", BarrierConfig(), 1000)
+    result = {"p_up": 0.56, "observed_ms": NOW, "brier_passed": True, "action": "WAIT"}
+
+    def fail(*_args):
+        raise OSError("delivery failed")
+
+    with pytest.raises(OSError):
+        book.maybe_alert(result, "123", fail)
+    assert book.db.execute("SELECT COUNT(*) FROM alerts").fetchone()[0] == 0
+    assert book.maybe_alert(result, "123", lambda *_args: "42")
+
+
+def test_discord_sender_uses_configured_channel_and_no_mentions(monkeypatch):
+    from scripts import run_proper_barrier_paper as mod
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "test-token")
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            pass
+
+        def read(self, *_args):
+            return b'{"id":"999"}'
+
+    def fake_open(request, timeout):
+        assert request.full_url.endswith("/channels/123/messages")
+        assert request.get_header("Authorization") == "Bot test-token"
+        assert json.loads(request.data)["allowed_mentions"] == {"parse": []}
+        assert timeout == 15
+        return Response()
+
+    monkeypatch.setattr(mod.urllib.request, "urlopen", fake_open)
+    assert send_discord_alert("123", "paper alert") == "999"
