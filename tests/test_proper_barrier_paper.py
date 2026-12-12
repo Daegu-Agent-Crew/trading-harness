@@ -7,6 +7,7 @@ import json
 import pytest
 
 from scripts.run_proper_barrier_paper import HOUR_MS, MarketFrame, PaperBook, fetch_frame, make_record_logger
+from scripts.report_proper_barrier_paper import brier_summary
 from strategies.proper_barrier import BarrierConfig
 
 NOW = 1_800_000_000_000
@@ -118,3 +119,15 @@ def test_detailed_log_rotates_under_total_budget(tmp_path):
     assert len(files) <= 5
     assert sum(p.stat().st_size for p in files) <= 1000
     assert json.loads(path.read_text().splitlines()[-1])["n"] == 29
+
+
+def test_brier_report_interprets_negative_score_direction():
+    record = {"brier_model_score": -0.263562, "brier_baseline_score": -0.25,
+              "brier_gap": -0.013562, "brier_samples": 32, "brier_passed": False}
+    figures, judgment = brier_summary(record)
+    assert "-0.263562" in figures and "-0.250000" in figures
+    assert "-0.013562" in figures and "32건" in figures
+    assert "낫지 않아" in judgment and "미통과" in judgment
+    record.update(brier_model_score=-0.24, brier_gap=0.01, brier_passed=True)
+    _, judgment = brier_summary(record)
+    assert "기준보다 나아" in judgment and "게이트 통과" in judgment
