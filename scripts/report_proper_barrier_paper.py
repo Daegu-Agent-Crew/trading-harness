@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import sqlite3
 import time
@@ -45,6 +46,28 @@ def records():
                     yield record
 
 
+def brier_summary(record: dict | None) -> tuple[str, str]:
+    if not record:
+        return "Brier 기록 없음", "평가: 유효한 평가 기록이 없어 판단할 수 없습니다."
+    model = record.get("brier_model_score")
+    baseline = record.get("brier_baseline_score")
+    gap = record.get("brier_gap")
+    samples = record.get("brier_samples")
+    if (not all(isinstance(v, (int, float)) and math.isfinite(v)
+                for v in (model, baseline, gap))
+            or not isinstance(samples, int)):
+        return "Brier 수치 없음", "평가: Brier 수치가 없어 판단할 수 없습니다."
+    line = (f"Brier 기록값(−오차, 클수록 좋음): 모델 {model:+.6f} · "
+            f"50% 기준 {baseline:+.6f} · 격차 {gap:+.6f} · 표본 {samples}건")
+    if samples < 10:
+        return line, "평가: 표본 10건 미만으로 진입 게이트 미통과; 우위를 판단하기 이릅니다."
+    if gap <= 0:
+        return line, "평가: 모델이 50% 기준보다 낫지 않아 진입 게이트 미통과입니다. 미래 성과를 단정할 수는 없습니다."
+    if record.get("brier_passed"):
+        return line, "평가: 과거 워크포워드에서 50% 기준보다 나아 게이트 통과입니다. 미래 수익 보장은 아닙니다."
+    return line, "평가: 기록상 기준보다 낫지만 진입 게이트는 미통과입니다. 설정·기록을 확인해야 합니다."
+
+
 def main() -> None:
     now_ms = int(time.time() * 1000)
     recent = [r for r in records() if isinstance(r.get("observed_ms"), int)
@@ -59,7 +82,7 @@ def main() -> None:
                                         timezone(timedelta(hours=9)))
                  .strftime("%m-%d %H:%M:%S") if latest else "없음")
     probability = f"{latest['p_up'] * 100:.2f}%" if latest else "없음"
-    brier = "통과" if latest and latest.get("brier_passed") else "미통과/없음"
+    brier_line, brier_assessment = brier_summary(latest)
     equity = f"${latest['equity_est_usd']:,.2f}" if latest and isinstance(latest.get("equity_est_usd"), (int, float)) else "없음"
     trades = open_trades = 0
     if DB.exists():
@@ -73,7 +96,9 @@ def main() -> None:
     errors = sum(r.get("action") == "DATA_ERROR" for r in recent)
     log_bytes = sum(p.stat().st_size for p in LOG.parent.glob(LOG.name + "*"))
     print(f"베리어 페이퍼: {status} · 마지막 평가 {last_time} KST · 상승확률 {probability}")
-    print(f"Brier {brier} · 모의 거래 {trades}건(열린 {open_trades}) · 추정자산 {equity}")
+    print(brier_line)
+    print(brier_assessment)
+    print(f"모의 거래 {trades}건(열린 {open_trades}) · 추정자산 {equity}")
     print(f"최근 2시간 평가 {len(evaluations)}회·데이터 오류 {errors}회 · 로그 {log_bytes / 1_000_000:.2f}/100MB")
 
 
