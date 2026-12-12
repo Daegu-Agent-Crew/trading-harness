@@ -9,6 +9,7 @@ import pytest
 from scripts.run_proper_barrier_paper import HOUR_MS, MarketFrame, PaperBook, fetch_frame, make_record_logger, send_discord_alert
 from scripts.report_proper_barrier_paper import brier_summary
 from strategies.proper_barrier import BarrierConfig
+from strategies.proper_barrier.model import SignalEstimate
 
 NOW = 1_800_000_000_000
 
@@ -18,7 +19,14 @@ def frame(*, mark=100.0, bid=99.99, ask=100.01, quote_ms=NOW, closed_bar_ms=NOW)
     return MarketFrame("BTCUSDT", quote_ms, closed_bar_ms, closes, bid, ask, mark, 0.0)
 
 
-def test_restarts_do_not_duplicate_signal_and_mark_stop_exits(tmp_path):
+@pytest.fixture
+def upward_forecast(monkeypatch):
+    from scripts import run_proper_barrier_paper as mod
+    monkeypatch.setattr(mod, "predict_barrier_up_prob",
+                        lambda *_args, **_kwargs: SignalEstimate(0.8, "trend_up", 2.0, 0.0, 0.0))
+
+
+def test_restarts_do_not_duplicate_signal_and_mark_stop_exits(tmp_path, upward_forecast):
     db = tmp_path / "book.db"
     cfg = BarrierConfig(max_notional_usd=100)
     book = PaperBook(db, cfg, 1000)
@@ -27,8 +35,8 @@ def test_restarts_do_not_duplicate_signal_and_mark_stop_exits(tmp_path):
     assert book.tick(frame(), NOW)["action"] == "HOLD"
     book.db.close()
     book = PaperBook(db, cfg, 1000)
-    # Oscillating fixture produces a short; adverse mark movement crosses the SL.
-    adverse = frame(mark=103, bid=102.99, ask=103.01)
+    # The paper threshold enters long; an adverse mark movement crosses the SL.
+    adverse = frame(mark=97, bid=96.99, ask=97.01)
     closed = book.tick(adverse, NOW)
     assert closed["action"] == "CLOSE"
     assert closed["reason"] == "stop_loss_mark"
@@ -44,13 +52,13 @@ def test_stale_quote_rejected_without_book_mutation(tmp_path):
     assert book.db.execute("SELECT COUNT(*) FROM trades").fetchone()[0] == 0
 
 
-def test_drawdown_latches_halt_and_prevents_restart(tmp_path):
+def test_drawdown_latches_halt_and_prevents_restart(tmp_path, upward_forecast):
     db = tmp_path / "book.db"
     cfg = BarrierConfig(max_notional_usd=200)
     book = PaperBook(db, cfg, 1000)
     assert book.tick(frame(), NOW)["action"] == "OPEN"
     # Price gap beyond the stop: fill is at the observed ask, not the stop threshold.
-    result = book.tick(frame(mark=250, bid=249.99, ask=250.01), NOW)
+    result = book.tick(frame(mark=10, bid=9.99, ask=10.01), NOW)
     assert result["halted"] is True
     assert result["open"] is False
     book.db.close()
@@ -60,10 +68,10 @@ def test_drawdown_latches_halt_and_prevents_restart(tmp_path):
         book.tick(frame(), NOW)
 
 
-def test_new_candle_required_before_reentry(tmp_path):
+def test_new_candle_required_before_reentry(tmp_path, upward_forecast):
     book = PaperBook(tmp_path / "book.db", BarrierConfig(max_notional_usd=100), 1000)
     assert book.tick(frame(), NOW)["action"] == "OPEN"
-    book.tick(frame(mark=103, bid=102.99, ask=103.01), NOW)
+    book.tick(frame(mark=97, bid=96.99, ask=97.01), NOW)
     next_frame = frame(quote_ms=NOW + HOUR_MS, closed_bar_ms=NOW + HOUR_MS)
     assert book.tick(next_frame, NOW + HOUR_MS)["action"] == "OPEN"
 
@@ -93,18 +101,40 @@ def test_separate_symbol_requires_separate_account_db(tmp_path):
         PaperBook(path, BarrierConfig(symbol="ETHUSDT"), 1000)
 
 
-def test_blocked_gate_still_records_funding_aware_shadow_probability(tmp_path):
+def test_below_threshold_still_records_funding_aware_shadow_probability(tmp_path):
     book = PaperBook(tmp_path / "book.db", BarrierConfig(), 1000)
     flat = MarketFrame("BTCUSDT", NOW, NOW, (100.0,) * 199,
                        99.99, 100.01, 100.0, 0.001)
     result = book.tick(flat, NOW)
     assert result["action"] == "WAIT"
-    assert result["reason"] == "brier_gate_blocked"
+    assert result["reason"] == "probability_below_entry_threshold"
     assert result["brier_passed"] is False
     assert result["p_up"] < 0.5  # live funding tilt is still evaluated
     assert result["shadow_side"] == "sell"
     assert result["brier_samples"] >= 10
     assert book.db.execute("SELECT COUNT(*) FROM trades").fetchone()[0] == 0
+
+
+def test_paper_enters_long_at_541_even_when_brier_fails(tmp_path, monkeypatch):
+    from scripts import run_proper_barrier_paper as mod
+    probability = [0.540999]
+    monkeypatch.setattr(mod, "predict_barrier_up_prob",
+                        lambda *_args, **_kwargs: SignalEstimate(probability[0], "range", 0.0, 0.0, 0.0))
+    book = PaperBook(tmp_path / "book.db", BarrierConfig(max_notional_usd=50), 1000)
+    flat = MarketFrame("BTCUSDT", NOW, NOW, (100.0,) * 199,
+                       99.99, 100.01, 100.0, 0.0)
+    below = book.tick(flat, NOW)
+    assert below["action"] == "WAIT"
+    assert below["reason"] == "probability_below_entry_threshold"
+    probability[0] = 0.541
+    entered = book.tick(flat, NOW)
+    assert entered["action"] == "OPEN"
+    assert entered["reason"] == "probability_threshold_met"
+    assert entered["brier_passed"] is False
+    assert entered["entry_policy"] == "paper_long_p_up_ge_0.541"
+    trade = book.db.execute("SELECT side,notional FROM trades").fetchone()
+    assert trade["side"] == "buy"
+    assert trade["notional"] == 5.0
 
 
 def test_detailed_log_rotates_under_total_budget(tmp_path):
@@ -131,6 +161,11 @@ def test_brier_report_interprets_negative_score_direction():
     record.update(brier_model_score=-0.24, brier_gap=0.01, brier_passed=True)
     _, judgment = brier_summary(record)
     assert "기준보다 나아" in judgment and "게이트 통과" in judgment
+    record.update(entry_policy="paper_long_p_up_ge_0.541", brier_model_score=-0.26,
+                  brier_gap=-0.01, brier_passed=False)
+    _, judgment = brier_summary(record)
+    assert "Brier는 50% 기준보다 나쁨" in judgment
+    assert "진입은 Brier와 별개" in judgment
 
 
 def test_discord_alert_strict_threshold_cooldown_and_restart(tmp_path):
