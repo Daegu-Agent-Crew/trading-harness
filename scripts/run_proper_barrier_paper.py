@@ -7,6 +7,7 @@ import json
 import logging
 from logging.handlers import RotatingFileHandler
 import math
+import os
 import sqlite3
 import sys
 import time
@@ -30,6 +31,8 @@ FEE_PER_SIDE = 0.00055  # 11 bps round trip, VIP-0 assumption
 SLIP_PER_SIDE = 0.0005  # 10 bps round trip, conservative model
 LOG_SEGMENT_BYTES = 20_000_000
 LOG_BACKUPS = 4  # current + four backups = at most 100,000,000 bytes
+ALERT_THRESHOLD = 0.55
+ALERT_COOLDOWN_MS = 30 * 60 * 1000
 
 
 def make_record_logger(path: Path, *, segment_bytes: int = LOG_SEGMENT_BYTES,
@@ -52,6 +55,26 @@ def emit_record(record: dict, logger: logging.Logger) -> None:
     line = json.dumps(record, ensure_ascii=False, sort_keys=True)
     logger.info(line)
     print(line, flush=True)
+
+
+def send_discord_alert(channel_id: str, message: str) -> str:
+    """Send using the runtime's bot credential; require a Discord message receipt."""
+    token = os.environ.get("DISCORD_BOT_TOKEN")
+    if not token:
+        raise RuntimeError("discord_bot_token_missing")
+    if not channel_id.isdecimal():
+        raise ValueError("invalid_alert_channel_id")
+    url = f"https://discord.com/api/v10/channels/{channel_id}/messages"
+    payload = json.dumps({"content": message, "allowed_mentions": {"parse": []}}).encode()
+    request = urllib.request.Request(url, data=payload, method="POST", headers={
+        "Authorization": f"Bot {token}", "Content-Type": "application/json",
+        "User-Agent": "termux-proper-barrier-paper/1"})
+    with urllib.request.urlopen(request, timeout=15) as response:
+        receipt = json.load(response)
+    message_id = receipt.get("id")
+    if not isinstance(message_id, str) or not message_id.isdecimal():
+        raise RuntimeError("discord_receipt_missing")
+    return message_id
 
 
 def _positive(value: object, name: str) -> float:
@@ -138,6 +161,7 @@ class PaperBook:
         self.db.execute("CREATE TABLE IF NOT EXISTS trades (id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, bar_ms INTEGER NOT NULL, entry_ms INTEGER NOT NULL, side TEXT NOT NULL, qty REAL NOT NULL, notional REAL NOT NULL, entry_price REAL NOT NULL, entry_fee REAL NOT NULL, entry_mark REAL NOT NULL, status TEXT NOT NULL, exit_ms INTEGER, exit_price REAL, exit_reason TEXT, net_pnl REAL)")
         self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS trade_signal ON trades(symbol,bar_ms)")
         self.db.execute("CREATE TABLE IF NOT EXISTS halt (symbol TEXT PRIMARY KEY, reason TEXT NOT NULL)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS alerts (symbol TEXT PRIMARY KEY, sent_ms INTEGER NOT NULL, message_id TEXT NOT NULL)")
         cfg_json = json.dumps({"symbol": cfg.symbol, "rule": cfg.rule, "barrier_pct": cfg.barrier_pct,
                                "max_hold_bars": cfg.max_hold_bars, "max_notional_usd": cfg.max_notional_usd}, sort_keys=True)
         other = self.db.execute("SELECT symbol FROM config LIMIT 1").fetchone()
@@ -149,6 +173,27 @@ class PaperBook:
         self.db.execute("INSERT OR IGNORE INTO config VALUES (?,?,?)", (cfg.symbol, capital, cfg_json))
         self.db.commit()
         self.cfg, self.capital = cfg, capital
+
+    def maybe_alert(self, result: dict, channel_id: str,
+                    sender=send_discord_alert) -> dict | None:
+        """Only a successful send starts the persistent, per-symbol cooldown."""
+        probability = result.get("p_up")
+        if not isinstance(probability, (int, float)) or not math.isfinite(probability) or probability <= ALERT_THRESHOLD:
+            return None
+        now_ms = result["observed_ms"]
+        prior = self.db.execute("SELECT sent_ms FROM alerts WHERE symbol=?", (self.cfg.symbol,)).fetchone()
+        if prior and 0 <= now_ms - prior["sent_ms"] < ALERT_COOLDOWN_MS:
+            return None
+        message = (f"베리어 페이퍼 상승확률 {probability * 100:.2f}% ({self.cfg.symbol}) · 55% 초과\n"
+                   f"Brier 게이트 {'통과' if result['brier_passed'] else '미통과'} · "
+                   f"모의 동작 {result['action']} · 실거래 신호가 아닙니다.")
+        message_id = sender(channel_id, message)
+        self.db.execute("INSERT INTO alerts(symbol,sent_ms,message_id) VALUES (?,?,?) "
+                        "ON CONFLICT(symbol) DO UPDATE SET sent_ms=excluded.sent_ms,message_id=excluded.message_id",
+                        (self.cfg.symbol, now_ms, message_id))
+        self.db.commit()
+        return {"mode": "PUBLIC_PAPER_ONLY", "action": "ALERT_SENT", "symbol": self.cfg.symbol,
+                "observed_ms": now_ms, "discord_message_id": message_id}
 
     def halted(self) -> bool:
         return bool(self.db.execute("SELECT 1 FROM halt WHERE symbol=?", (self.cfg.symbol,)).fetchone())
@@ -256,16 +301,20 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Proper Barrier realtime paper; public Bybit mainnet data only")
     parser.add_argument("--symbol", choices=("BTCUSDT", "ETHUSDT"), default="BTCUSDT")
     parser.add_argument("--capital", type=float, default=1000)
-    parser.add_argument("--max-notional", type=float, default=50)
+    parser.add_argument("--max-notional", type=float, default=50.0)
     parser.add_argument("--barrier-pct", type=float, default=0.02)
     parser.add_argument("--interval", type=int, default=30, help="poll seconds, minimum 15")
     parser.add_argument("--db", type=Path, default=Path(".paper/proper_barrier.sqlite3"))
     parser.add_argument("--log", type=Path, default=Path(".paper/proper-barrier.jsonl"),
                         help="rotated detailed JSONL (20 MB x 5 files = 100 MB max)")
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--alert-channel-id", default=os.environ.get("PAPER_ALERT_CHANNEL_ID", ""),
+                        help="Discord channel for p_up >55%% alerts; empty disables alerts")
     args = parser.parse_args(argv)
     if args.interval < 15:
         parser.error("interval must be >=15 seconds")
+    if args.alert_channel_id and not args.alert_channel_id.isdecimal():
+        parser.error("alert-channel-id must be numeric")
     cfg = BarrierConfig(symbol=args.symbol, barrier_pct=args.barrier_pct, max_notional_usd=args.max_notional)
     try:
         book = PaperBook(args.db, cfg, args.capital)
@@ -282,6 +331,15 @@ def main(argv: list[str] | None = None) -> int:
             frame = fetch_frame(args.symbol, now_ms)
             result = book.tick(frame, int(time.time() * 1000))
             emit_record(result, logger)
+            if args.alert_channel_id:
+                try:
+                    alert = book.maybe_alert(result, args.alert_channel_id)
+                    if alert:
+                        emit_record(alert, logger)
+                except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+                    # Discord errors must not stop market-data evaluation or paper accounting.
+                    emit_record({"mode": "PUBLIC_PAPER_ONLY", "action": "ALERT_ERROR",
+                                 "reason": type(exc).__name__, "observed_ms": int(time.time() * 1000)}, logger)
             if result["halted"]:
                 return 2
         except (OSError, ValueError, KeyError, IndexError, RuntimeError) as exc:
