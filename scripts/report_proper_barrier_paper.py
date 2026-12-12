@@ -59,6 +59,10 @@ def brier_summary(record: dict | None) -> tuple[str, str]:
         return "Brier 수치 없음", "평가: Brier 수치가 없어 판단할 수 없습니다."
     line = (f"Brier 기록값(−오차, 클수록 좋음): 모델 {model:+.6f} · "
             f"50% 기준 {baseline:+.6f} · 격차 {gap:+.6f} · 표본 {samples}건")
+    if record.get("entry_policy") == "paper_long_p_up_ge_0.541":
+        quality = "50% 기준보다 나쁨" if gap <= 0 else "50% 기준보다 나음"
+        return line, (f"평가: Brier는 {quality}; 현재 페이퍼 진입은 Brier와 별개로 "
+                      "상승확률 54.1% 이상일 때만 판단합니다. 미래 성과는 불확실합니다.")
     if samples < 10:
         return line, "평가: 표본 10건 미만으로 진입 게이트 미통과; 우위를 판단하기 이릅니다."
     if gap <= 0:

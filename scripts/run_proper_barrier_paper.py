@@ -33,6 +33,7 @@ LOG_SEGMENT_BYTES = 20_000_000
 LOG_BACKUPS = 4  # current + four backups = at most 100,000,000 bytes
 ALERT_THRESHOLD = 0.55
 ALERT_COOLDOWN_MS = 30 * 60 * 1000
+PAPER_ENTRY_THRESHOLD = 0.541  # paper-only long entry; Brier remains diagnostic
 
 
 def make_record_logger(path: Path, *, segment_bytes: int = LOG_SEGMENT_BYTES,
@@ -213,7 +214,8 @@ class PaperBook:
         frame.validate(now_ms)
         if frame.symbol != self.cfg.symbol:
             raise ValueError("paper_book_symbol_mismatch")
-        # Shadow forecast is observable even when the entry gate blocks trading.
+        # Keep the Brier and original strategy estimate observable; neither gates
+        # this paper-only probability-threshold experiment.
         report = validate_brier_edge(frame.closes, barrier_pct=self.cfg.barrier_pct,
                                      max_hold_bars=self.cfg.max_hold_bars)
         estimate = predict_barrier_up_prob(frame.closes, funding_rate=frame.funding_rate)
@@ -242,22 +244,23 @@ class PaperBook:
                 if prior:
                     reason = "bar_already_evaluated"
                 else:
-                    if not report.passed:
-                        reason = "brier_gate_blocked"
+                    if estimate.p_up < PAPER_ENTRY_THRESHOLD:
+                        reason = "probability_below_entry_threshold"
                     else:
-                        intent = shadow_intent
-                        if intent is None:
-                            reason = "no_bet_zone"
-                        elif symbol_weight_violation(intent.notional_usd, 0, self.capital):
+                        # Preserve the original Brier sizing above its no-bet zone;
+                        # use the minimum notional at the new 54.1% boundary.
+                        notional = max(self.cfg.min_notional_usd,
+                                       round(2 * (estimate.p_up - 0.5) * self.cfg.max_notional_usd, 2))
+                        if symbol_weight_violation(notional, 0, self.capital):
                             reason = "symbol_weight_violation"
                         else:
-                            price = execution_price(intent.side, frame, entry=True)
-                            qty = intent.notional_usd / price
-                            fee = intent.notional_usd * FEE_PER_SIDE
+                            price = execution_price(Side.BUY, frame, entry=True)
+                            qty = notional / price
+                            fee = notional * FEE_PER_SIDE
                             self.db.execute("INSERT INTO trades (symbol,bar_ms,entry_ms,side,qty,notional,entry_price,entry_fee,entry_mark,status) VALUES (?,?,?,?,?,?,?,?,?,'OPEN')",
-                                            (self.cfg.symbol, frame.closed_bar_ms, now_ms, intent.side.value,
-                                             qty, intent.notional_usd, price, fee, frame.mark))
-                            action, reason = "OPEN", "signal_passed"
+                                            (self.cfg.symbol, frame.closed_bar_ms, now_ms, Side.BUY.value,
+                                             qty, notional, price, fee, frame.mark))
+                            action, reason = "OPEN", "probability_threshold_met"
             trade = self.db.execute("SELECT * FROM trades WHERE symbol=? AND status='OPEN'", (self.cfg.symbol,)).fetchone()
             realized = self.db.execute("SELECT COALESCE(SUM(net_pnl),0) FROM trades WHERE symbol=? AND status='CLOSED'", (self.cfg.symbol,)).fetchone()[0]
             unrealized = 0.0
@@ -282,6 +285,7 @@ class PaperBook:
                     "bid": frame.bid, "ask": frame.ask, "mark": frame.mark,
                     "funding_rate": frame.funding_rate,
                     "p_up": estimate.p_up, "regime": estimate.regime,
+                    "entry_policy": "paper_long_p_up_ge_0.541",
                     "trend_z": estimate.trend_z, "fade_z": estimate.fade_z,
                     "funding_tilt": estimate.funding_tilt,
                     "shadow_side": shadow_intent.side.value if shadow_intent else None,
