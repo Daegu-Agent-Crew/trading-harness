@@ -7,13 +7,15 @@ obeys the verdict before the model is even asked for a decision.
 Three layers, mirroring "offline AI + lightweight online executor + deterministic
 guardrails" (see docs/PREDICTIVE-GUARDRAILS.md):
 
-* Alpha-decay watch (online monitor): compares the model's recent Brier score with the
-  better of the base model and a coin flip.  When the model falls behind, new entries
-  pause while learning continues; they resume only once the model is ahead again by
-  a margin (hysteresis, so the switch does not flap on noise).
-* Regime gate: the same comparison restricted to forecasts made in one regime
-  (trend_up / trend_down / range).  A regime where the model has been losing to the
-  reference is sat out.
+* Alpha-decay watch (online monitor): a paired test of the model's recent *live*
+  forecasts against a coin flip and against the base model.  New entries pause only
+  when the model is significantly worse than either (t below ``watch_pause_t``) while
+  learning continues, and resume once it is no longer clearly worse (t above
+  ``watch_resume_t``).  Warm-up replay forecasts are not judged: they come from a model
+  that is still learning from its prior, so they say nothing about decay.
+* Regime gate: the same test restricted to live forecasts made in one regime
+  (trend_up / trend_down / range).  A regime where the model is significantly worse
+  is sat out.
 * Kill switches (deterministic guardrails): a losing streak freezes entries for a
   cooldown, and a daily loss limit closes the position and freezes entries until the
   next UTC day.  ControlConfig is frozen, stored with the paper book and never part
@@ -29,19 +31,24 @@ from typing import Sequence
 HOUR_MS = 3_600_000
 DAY_MS = 24 * HOUR_MS
 COIN_BRIER = 0.25
+T_CAP = 99.0  # keeps the t statistic finite (and JSON-safe) when every forecast scores the same
+# Settings of the first (v1) watch.  A book that still carries exactly these defaults is
+# upgraded to the significance test; a book with other values must start a new DB.
+LEGACY_V1_DEFAULTS = {"watch_pause_margin": 0.0, "watch_resume_margin": 0.002, "regime_margin": 0.0}
 
 
 @dataclass(frozen=True)
 class ControlConfig:
-    # alpha-decay watch
+    # alpha-decay watch (live forecasts only)
     watch_window: int = 50
     watch_min_samples: int = 30
-    watch_pause_margin: float = 0.0  # pause when model Brier > reference + this
-    watch_resume_margin: float = 0.002  # resume only when model Brier < reference - this
-    # regime gate
+    watch_pause_t: float = -2.0  # pause when the worse of t(vs coin), t(vs base) drops below this
+    watch_resume_t: float = -1.0  # resume when it rises above this
+    watch_overlap: float = 4.0  # forecasts per independent sample (overlapping 24h labels)
+    # regime gate (live forecasts only)
     regime_window: int = 60
     regime_min_samples: int = 20
-    regime_margin: float = 0.0  # sit out when regime Brier > regime reference + this
+    regime_block_t: float = -2.0  # sit out a regime when its worse t drops below this
     # kill switches
     max_consecutive_losses: int = 3
     loss_streak_cooldown_bars: int = 24
@@ -54,9 +61,13 @@ class ControlConfig:
             raise ValueError("watch_min_samples_invalid")
         if not 1 <= self.regime_min_samples <= self.regime_window:
             raise ValueError("regime_min_samples_invalid")
-        for value in (self.watch_pause_margin, self.watch_resume_margin, self.regime_margin):
-            if not (math.isfinite(value) and 0.0 <= value < COIN_BRIER):
-                raise ValueError("control_margin_invalid")
+        for value in (self.watch_pause_t, self.watch_resume_t, self.regime_block_t):
+            if not (math.isfinite(value) and value < 0.0):
+                raise ValueError("control_t_threshold_invalid")
+        if not self.watch_resume_t > self.watch_pause_t:
+            raise ValueError("watch_resume_t_must_exceed_pause_t")
+        if not (math.isfinite(self.watch_overlap) and self.watch_overlap >= 1.0):
+            raise ValueError("watch_overlap_invalid")
         if self.max_consecutive_losses < 1 or self.loss_streak_cooldown_bars < 1:
             raise ValueError("loss_streak_settings_invalid")
         if not (math.isfinite(self.daily_loss_limit_pct) and 0.0 < self.daily_loss_limit_pct < 0.05):
@@ -70,8 +81,14 @@ class BrierWindow:
     n: int
     model: float
     base: float
-    reference: float  # min(base, coin): what the model has to beat
-    skill: float  # reference - model; positive = model is ahead
+    skill_vs_coin: float  # 0.25 - model Brier; positive = model is ahead
+    skill_vs_base: float  # base Brier - model Brier
+    t_vs_coin: float  # paired t of the skill, standard error widened for overlap
+    t_vs_base: float
+
+    @property
+    def worst_t(self) -> float:
+        return min(self.t_vs_coin, self.t_vs_base)
 
 
 @dataclass(frozen=True)
@@ -82,33 +99,61 @@ class WatchVerdict:
     window: BrierWindow | None
 
 
-def brier_window(rows: Sequence[tuple[int, float, float]]) -> BrierWindow | None:
-    """rows = (outcome, registered p_model, p_base) of resolved forecasts."""
+def _paired_t(diffs: Sequence[float], overlap: float) -> float:
+    k = len(diffs)
+    mean = sum(diffs) / k
+    if k < 2:
+        return 0.0
+    var = sum((d - mean) ** 2 for d in diffs) / (k - 1)
+    se = math.sqrt(var * overlap / k)
+    if se == 0.0:
+        return 0.0 if mean == 0.0 else math.copysign(T_CAP, mean)
+    return max(-T_CAP, min(T_CAP, mean / se))
+
+
+def brier_window(rows: Sequence[tuple[int, float, float]], overlap: float = 4.0) -> BrierWindow | None:
+    """rows = (outcome, registered p_model, p_base) of resolved forecasts.
+
+    Each comparison is paired per forecast, and each reference is tested on its own.
+    Comparing against min(base, coin) would always pick whichever reference got lucky
+    in this window, a bar the model cannot be expected to clear even with real skill.
+    """
     if not rows:
         return None
     k = len(rows)
-    model = sum((y - p) ** 2 for y, p, _ in rows) / k
-    base = sum((y - q) ** 2 for y, _, q in rows) / k
-    reference = min(base, COIN_BRIER)
-    return BrierWindow(k, round(model, 6), round(base, 6), round(reference, 6), round(reference - model, 6))
+    model_sq = [(y - p) ** 2 for y, p, _ in rows]
+    base_sq = [(y - q) ** 2 for y, _, q in rows]
+    model = sum(model_sq) / k
+    base = sum(base_sq) / k
+    t_coin = _paired_t([COIN_BRIER - m for m in model_sq], overlap)
+    t_base = _paired_t([b - m for b, m in zip(base_sq, model_sq)], overlap)
+    return BrierWindow(k, round(model, 6), round(base, 6), round(COIN_BRIER - model, 6), round(base - model, 6),
+                       round(t_coin, 4), round(t_base, 4))
 
 
 def alpha_watch(window: BrierWindow | None, was_paused: bool, cfg: ControlConfig) -> WatchVerdict:
-    """Hysteresis switch on recent forecast quality.  Learning is never paused, only entries."""
+    """Hysteresis switch on evidence of decay.  Learning is never paused, only entries.
+
+    Pause needs the model to be *significantly* worse than a coin or the base model;
+    noise around "no better than a coin" is left to the action rule, whose ambiguity
+    term already refuses to trade on an edge smaller than the model's own uncertainty.
+    """
     if window is None or window.n < cfg.watch_min_samples:
-        return WatchVerdict(was_paused, False, "watch_insufficient_samples", window)
-    if not was_paused and window.skill < -cfg.watch_pause_margin:
+        # No evidence either way: nothing to pause on.  This also releases a pause carried
+        # over from a book whose old watch had judged warm-up replays.
+        return WatchVerdict(False, was_paused, "watch_insufficient_samples", window)
+    if not was_paused and window.worst_t < cfg.watch_pause_t:
         return WatchVerdict(True, True, "alpha_decay_pause", window)
-    if was_paused and window.skill > cfg.watch_resume_margin:
+    if was_paused and window.worst_t > cfg.watch_resume_t:
         return WatchVerdict(False, True, "alpha_recovered", window)
     return WatchVerdict(was_paused, False, "alpha_decay_pause" if was_paused else "alpha_ok", window)
 
 
 def regime_blocked(window: BrierWindow | None, cfg: ControlConfig) -> bool:
-    """Sit out a regime where the model has recently been worse than the reference."""
+    """Sit out a regime where the model is significantly worse than a coin or the base model."""
     if window is None or window.n < cfg.regime_min_samples:
         return False
-    return window.model > window.reference + cfg.regime_margin
+    return window.worst_t < cfg.regime_block_t
 
 
 def loss_streak(net_pnls_newest_first: Sequence[float]) -> int:

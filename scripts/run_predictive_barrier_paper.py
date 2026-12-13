@@ -42,8 +42,9 @@ from harness.risk import drawdown_triggered, symbol_weight_violation
 from scripts.run_proper_barrier_paper import (FEE_PER_SIDE, HOUR_MS, MarketFrame, _positive, emit_record,
                                               execution_price, fetch_frame, make_record_logger)
 from strategies.proper_barrier import BarrierConfig
-from strategies.proper_barrier.controls import (ControlConfig, alpha_watch, brier_window, daily_loss_breached,
-                                                loss_streak, loss_streak_blocked, regime_blocked, utc_day)
+from strategies.proper_barrier.controls import (LEGACY_V1_DEFAULTS, ControlConfig, alpha_watch, brier_window,
+                                                daily_loss_breached, loss_streak, loss_streak_blocked, regime_blocked,
+                                                utc_day)
 from strategies.proper_barrier.predictive import (FEATURES, LN2, ModelState, Prediction, PredictiveConfig,
                                                   barrier_outcome,
                                                   decide, forget, predict, resolve, sensory_step,
@@ -54,6 +55,14 @@ from strategies.proper_barrier.strategy import total_friction_pct
 ENGINE = "predictive_barrier_paper_v1"
 ROLLING_WINDOW = 50
 MODE = "PUBLIC_PAPER_ONLY"
+
+
+def _drop_legacy_watch(old: dict) -> dict:
+    """Forget v1 watch margins when they are still the defaults (they were never a CLI flag)."""
+    controls = old.get("controls")
+    if isinstance(controls, dict) and all(controls.get(k) == v for k, v in LEGACY_V1_DEFAULTS.items()):
+        old = {**old, "controls": {k: v for k, v in controls.items() if k not in LEGACY_V1_DEFAULTS}}
+    return old
 
 
 def _extends(old: object, new: object) -> bool:
@@ -113,7 +122,7 @@ class PredictiveBook:
         if prior and prior["cfg"] != cfg_json:
             # A book made before these settings existed keeps its model and ledger; any
             # change to a setting it already had still requires a new DB.
-            if not _extends(json.loads(prior["cfg"]), json.loads(cfg_json)):
+            if not _extends(_drop_legacy_watch(json.loads(prior["cfg"])), json.loads(cfg_json)):
                 raise ValueError("paper_book_config_changed_use_new_db")
             self.db.execute("UPDATE config SET cfg=? WHERE symbol=?", (cfg_json, cfg.symbol))
             self.upgraded = True
@@ -268,7 +277,8 @@ class PredictiveBook:
 
     # ---------------------------------------------------------- guardrails
     def _resolved_window(self, limit: int, regime: str | None = None) -> list[tuple[int, float, float]]:
-        sql = "SELECT outcome,p_model,p_base FROM predictions WHERE symbol=? AND status='RESOLVED'"
+        """Latest resolved live forecasts; warm-up replays are learned from but not judged."""
+        sql = "SELECT outcome,p_model,p_base FROM predictions WHERE symbol=? AND status='RESOLVED' AND source='live'"
         args: list = [self.cfg.symbol]
         if regime is not None:
             sql += " AND regime=?"
@@ -288,13 +298,14 @@ class PredictiveBook:
         ccfg = self.ccfg
         row = self.db.execute("SELECT state FROM controls WHERE symbol=?", (self.cfg.symbol,)).fetchone()
         saved = json.loads(row["state"]) if row else {"alpha_paused": False, "changed_bar_ms": None}
-        watch = alpha_watch(brier_window(self._resolved_window(ccfg.watch_window)), saved["alpha_paused"], ccfg)
+        watch = alpha_watch(brier_window(self._resolved_window(ccfg.watch_window), ccfg.watch_overlap),
+                            saved["alpha_paused"], ccfg)
         if watch.changed or row is None:
             saved = {"alpha_paused": watch.paused,
                      "changed_bar_ms": frame.closed_bar_ms if watch.changed else saved.get("changed_bar_ms")}
             self.db.execute("INSERT OR REPLACE INTO controls VALUES (?,?)", (self.cfg.symbol, json.dumps(saved)))
         regime = pred_row["regime"]
-        rwin = brier_window(self._resolved_window(ccfg.regime_window, regime))
+        rwin = brier_window(self._resolved_window(ccfg.regime_window, regime), ccfg.watch_overlap)
         regime_block = regime_blocked(rwin, ccfg)
         closed = self.db.execute("SELECT net_pnl,exit_ms FROM trades WHERE symbol=? AND status='CLOSED' ORDER BY exit_ms DESC, id DESC LIMIT ?",
                                  (self.cfg.symbol, ccfg.max_consecutive_losses + 1)).fetchall()
@@ -316,10 +327,11 @@ class PredictiveBook:
             "alpha_paused": watch.paused, "alpha_reason": watch.reason,
             "alpha_since_bar_ms": saved.get("changed_bar_ms") if watch.paused else None,
             "watch_n": win.n if win else 0, "watch_brier_model": win.model if win else None,
-            "watch_brier_reference": win.reference if win else None, "watch_skill": win.skill if win else None,
+            "watch_brier_base": win.base if win else None,
+            "watch_t_vs_coin": win.t_vs_coin if win else None, "watch_t_vs_base": win.t_vs_base if win else None,
             "regime": regime, "regime_blocked": regime_block, "regime_n": rwin.n if rwin else 0,
             "regime_brier_model": rwin.model if rwin else None,
-            "regime_brier_reference": rwin.reference if rwin else None,
+            "regime_worst_t": rwin.worst_t if rwin else None,
             "loss_streak": streak, "loss_streak_blocked": streak_block,
             "daily_loss_tripped": day_tripped,
         }

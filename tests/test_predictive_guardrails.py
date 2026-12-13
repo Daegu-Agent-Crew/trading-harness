@@ -20,8 +20,8 @@ NOW = 1_800_000_000_000  # 2027-01-15 08:00 UTC
 RISING = tuple(100 * 1.003 ** i * (1 + 0.004 * (-1) ** i) for i in range(199))
 FALLING = tuple(100 * 0.997 ** i * (1 + 0.004 * (-1) ** i) for i in range(199))
 SINE = tuple(100 + math.sin(i * 0.45) * 3 for i in range(199))
-QUIET_WATCH = ct.ControlConfig(watch_pause_margin=0.2)  # isolates the other gates in tests
-KILL_ONLY = dict(watch_pause_margin=0.2, regime_margin=0.2)  # only the kill switches can block
+QUIET_WATCH = ct.ControlConfig(watch_pause_t=-99.5, watch_resume_t=-99.0)  # isolates the other gates
+KILL_ONLY = dict(watch_pause_t=-99.5, watch_resume_t=-99.0, regime_block_t=-99.5)  # only kill switches block
 
 
 def frame(closes=SINE, *, at=NOW, mark=None):
@@ -53,38 +53,70 @@ def _rows(n, outcome, p_model, p_base):
     return [(outcome, p_model, p_base)] * n
 
 
-def test_brier_window_reference_is_better_of_base_and_coin():
+def _noisy(n, p_model, p_base):
+    """Alternating outcomes so every comparison has spread and a finite t."""
+    return [(i % 2, p_model if i % 2 else 1 - p_model, p_base) for i in range(n)]
+
+
+def test_brier_window_tests_each_reference_on_its_own():
     w = ct.brier_window(_rows(10, 1, 0.7, 0.9))
     assert w.model == pytest.approx(0.09) and w.base == pytest.approx(0.01)
-    assert w.reference == pytest.approx(0.01) and w.skill < 0
-    w = ct.brier_window(_rows(10, 1, 0.7, 0.2))  # base worse than a coin -> coin is the bar
-    assert w.reference == ct.COIN_BRIER and w.skill > 0
+    assert w.skill_vs_coin == pytest.approx(0.16) and w.skill_vs_base == pytest.approx(-0.08)
+    assert w.t_vs_coin == ct.T_CAP and w.t_vs_base == -ct.T_CAP  # no spread -> capped, finite
+    assert w.worst_t == -ct.T_CAP
     assert ct.brier_window([]) is None
 
 
-def test_alpha_watch_pauses_on_decay_and_resumes_only_with_margin():
-    cfg = ct.ControlConfig(watch_min_samples=5, watch_resume_margin=0.01)
-    behind = ct.brier_window(_rows(10, 1, 0.45, 0.5))  # model 0.3025 vs coin 0.25
-    slightly_ahead = ct.brier_window(_rows(10, 1, 0.51, 0.5))  # skill ~0.0099 < margin
-    clearly_ahead = ct.brier_window(_rows(10, 1, 0.7, 0.5))
-    v = ct.alpha_watch(behind, False, cfg)
+def test_brier_window_does_not_judge_against_the_luckier_reference():
+    # Model beats a coin and the base on every forecast, but the old min(base, coin) bar
+    # would have compared it with whichever happened to score better.
+    w = ct.brier_window(_noisy(40, 0.6, 0.5))
+    assert w.skill_vs_coin > 0 and w.skill_vs_base > 0 and w.worst_t > 0
+
+
+def test_paired_t_widens_for_overlapping_labels_and_stays_finite():
+    rows = [(1, 0.6, 0.5)] * 20 + [(0, 0.6, 0.5)] * 20
+    one = ct.brier_window(rows, overlap=1.0).t_vs_coin
+    four = ct.brier_window(rows, overlap=4.0).t_vs_coin
+    assert one < 0 and four == pytest.approx(one / 2, rel=1e-3)
+    assert ct.brier_window([(1, 0.6, 0.5)], overlap=4.0).t_vs_coin == 0.0  # one sample says nothing
+    assert json.dumps(ct.brier_window(_rows(5, 1, 0.1, 0.5)).__dict__)  # JSON-safe even at the cap
+
+
+def test_alpha_watch_pauses_only_on_significant_decay_with_hysteresis():
+    cfg = ct.ControlConfig(watch_min_samples=5, watch_pause_t=-2.0, watch_resume_t=-1.0)
+    clearly_worse = ct.brier_window(_noisy(40, 0.3, 0.5))  # wrong side every time
+    def at(t):  # a window whose worst t is exactly t
+        return ct.BrierWindow(40, 0.25, 0.25, 0.0, 0.0, t, 5.0)
+    v = ct.alpha_watch(clearly_worse, False, cfg)
     assert v.paused and v.changed and v.reason == "alpha_decay_pause"
-    v = ct.alpha_watch(slightly_ahead, True, cfg)
-    assert v.paused and not v.changed  # hysteresis: no flapping on a hair's lead
-    v = ct.alpha_watch(clearly_ahead, True, cfg)
+    assert not ct.alpha_watch(at(-1.5), False, cfg).paused  # noise around a coin is not decay
+    v = ct.alpha_watch(at(-1.5), True, cfg)
+    assert v.paused and not v.changed  # hysteresis: stays paused between the two bars
+    v = ct.alpha_watch(at(-0.9), True, cfg)
     assert not v.paused and v.changed and v.reason == "alpha_recovered"
-    # Too few samples keeps whatever state it had.
+    # Without enough live samples there is nothing to judge: never paused.
     few = ct.brier_window(_rows(3, 1, 0.1, 0.5))
     assert ct.alpha_watch(few, False, cfg).paused is False
-    assert ct.alpha_watch(few, True, cfg).paused is True
+    v = ct.alpha_watch(few, True, cfg)
+    assert v.paused is False and v.changed is True
+    assert ct.alpha_watch(None, True, cfg).paused is False
 
 
-def test_regime_gate_needs_samples_and_a_loss_to_reference():
+def test_regime_gate_needs_samples_and_significant_loss():
     cfg = ct.ControlConfig(regime_min_samples=20)
-    assert not ct.regime_blocked(ct.brier_window(_rows(19, 1, 0.3, 0.5)), cfg)
-    assert ct.regime_blocked(ct.brier_window(_rows(20, 1, 0.3, 0.5)), cfg)
-    assert not ct.regime_blocked(ct.brier_window(_rows(20, 1, 0.6, 0.5)), cfg)
+    assert not ct.regime_blocked(ct.brier_window(_noisy(19, 0.3, 0.5)), cfg)
+    assert ct.regime_blocked(ct.brier_window(_noisy(20, 0.3, 0.5)), cfg)
+    assert not ct.regime_blocked(ct.brier_window(_noisy(20, 0.6, 0.5)), cfg)
+    assert not ct.regime_blocked(ct.BrierWindow(20, 0.26, 0.25, -0.01, -0.01, -1.5, -1.5), cfg)
     assert not ct.regime_blocked(None, cfg)
+
+
+def test_control_config_rejects_t_thresholds_that_cannot_work():
+    for bad in (dict(watch_pause_t=0.5), dict(watch_resume_t=-3.0), dict(regime_block_t=float("nan")),
+                dict(watch_overlap=0.5)):
+        with pytest.raises(ValueError):
+            ct.ControlConfig(**bad).validate()
 
 
 # --------------------------------------------------------------- kill switches
@@ -201,24 +233,49 @@ def test_candidate_grid_skips_settings_that_break_the_model():
 
 # ----------------------------------------------------------------- paper book
 
+def _as_live_and_wrong(b):
+    """Rewrite the resolved warm-up forecasts as confident, wrong *live* forecasts.
+
+    The online model corrects itself too fast on a toy series to decay for real, so the
+    test plants the evidence the gates are meant to react to."""
+    b.db.execute("UPDATE predictions SET source='live', p_model=CASE outcome WHEN 1 THEN 0.2 ELSE 0.8 END "
+                 "WHERE status='RESOLVED'")
+    b.db.commit()
+
+
+def test_cold_start_does_not_judge_warm_up_replays(tmp_path, fixed_estimate):
+    fixed_estimate["p"] = 0.8  # constantly wrong on a sine wave
+    b = book(tmp_path, min_resolved=0, ccfg=ct.ControlConfig(regime_block_t=-99.5))
+    first = b.tick(frame(), NOW)
+    assert first["reason"] != "alpha_decay_pause" and first["controls"]["alpha_paused"] is False
+    assert first["controls"]["watch_n"] == 0
+    assert b.db.execute("SELECT COUNT(*) FROM predictions WHERE source!='live' AND status='RESOLVED'").fetchone()[0] > 30
+
+
 def test_alpha_pause_blocks_entries_but_learning_continues(tmp_path, fixed_estimate):
     fixed_estimate["p"] = 0.8  # constantly wrong on a sine wave
-    b = book(tmp_path, min_resolved=0)
-    first = b.tick(frame(), NOW)
-    assert first["action"] == "WAIT" and first["reason"] == "alpha_decay_pause"
-    assert first["controls"]["alpha_paused"] is True and first["controls"]["watch_skill"] < 0
-    nxt = b.tick(frame(SINE[1:] + (SINE[0],), at=NOW + HOUR_MS), NOW + HOUR_MS)
-    assert nxt["learning"]["bars_processed"] == 1 and nxt["reason"] == "alpha_decay_pause"
-    assert b.db.execute("SELECT COUNT(*) FROM trades").fetchone()[0] == 0
-    decided = b.db.execute("SELECT decision FROM predictions WHERE bar_ms=?", (NOW,)).fetchone()[0]
+    b = book(tmp_path, min_resolved=0, ccfg=ct.ControlConfig(regime_block_t=-99.5))
+    b.tick(frame(), NOW)
+    _as_live_and_wrong(b)
+    at = NOW + HOUR_MS
+    paused = b.tick(frame(SINE[1:] + (SINE[0],), at=at), at)
+    assert paused["action"] == "WAIT" and paused["reason"] == "alpha_decay_pause"
+    assert paused["controls"]["alpha_paused"] is True and paused["controls"]["watch_t_vs_coin"] < -2
+    assert paused["learning"]["bars_processed"] == 1
+    trades_before = b.db.execute("SELECT COUNT(*) FROM trades WHERE entry_ms>=?", (at,)).fetchone()[0]
+    assert trades_before == 0
+    decided = b.db.execute("SELECT decision FROM predictions WHERE bar_ms=?", (at,)).fetchone()[0]
     assert decided == "alpha_decay_pause"
 
 
 def test_regime_sit_out_blocks_losing_regime(tmp_path, fixed_estimate):
     fixed_estimate["p"] = 0.8
     b = book(tmp_path, min_resolved=0, ccfg=QUIET_WATCH)
-    result = b.tick(frame(), NOW)
-    assert result["reason"] == "regime_sit_out:range"
+    assert b.tick(frame(), NOW)["controls"]["regime_blocked"] is False  # replays are not judged
+    _as_live_and_wrong(b)
+    at = NOW + HOUR_MS
+    result = b.tick(frame(SINE[1:] + (SINE[0],), at=at), at)
+    assert result["reason"] == "regime_sit_out:range" and result["controls"]["regime_worst_t"] < -2
     assert result["controls"]["regime_blocked"] is True and result["action"] == "WAIT"
 
 
@@ -294,6 +351,34 @@ def test_book_made_before_guardrails_upgrades_in_place(tmp_path):
     upgraded.db.close()
     with pytest.raises(ValueError, match="config_changed"):
         PredictiveBook(path, BarrierConfig(), 1000, ccfg=ct.ControlConfig(max_consecutive_losses=5))
+
+
+def test_book_from_the_first_watch_upgrades_and_drops_its_stale_pause(tmp_path):
+    path = tmp_path / "v1.db"
+    b = PredictiveBook(path, BarrierConfig(), 1000)
+    b.tick(frame(), NOW)
+    cfg = json.loads(b.db.execute("SELECT cfg FROM config").fetchone()[0])
+    for key in ("watch_pause_t", "watch_resume_t", "watch_overlap", "regime_block_t"):
+        del cfg["controls"][key]
+    cfg["controls"].update(ct.LEGACY_V1_DEFAULTS)
+    b.db.execute("UPDATE config SET cfg=?", (json.dumps(cfg, sort_keys=True),))
+    b.db.execute("INSERT OR REPLACE INTO controls VALUES (?,?)", ("BTCUSDT", json.dumps({"alpha_paused": True, "changed_bar_ms": NOW})))
+    b.db.commit()
+    b.db.close()
+    upgraded = PredictiveBook(path, BarrierConfig(), 1000)
+    assert upgraded.upgraded is True
+    at = NOW + HOUR_MS
+    result = upgraded.tick(frame(SINE[1:] + (SINE[0],), at=at), at)
+    assert result["controls"]["alpha_paused"] is False  # judged on warm-up replays, so released
+    upgraded.db.close()
+    # A v1 book whose margins were changed by hand is a different experiment: new DB.
+    cfg["controls"]["watch_resume_margin"] = 0.01
+    old = PredictiveBook(tmp_path / "v1b.db", BarrierConfig(), 1000)
+    old.db.execute("UPDATE config SET cfg=?", (json.dumps(cfg, sort_keys=True),))
+    old.db.commit()
+    old.db.close()
+    with pytest.raises(ValueError, match="config_changed"):
+        PredictiveBook(tmp_path / "v1b.db", BarrierConfig(), 1000)
 
 
 def test_main_passes_guardrail_flags(tmp_path, monkeypatch):
