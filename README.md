@@ -33,4 +33,5 @@
 - 계보: 게시판 Gemini 제안 3건(돌파구·전략 중립·안전장치 6) · funding-study RISK-RULES v1 · perp-hedge-alpha 페이퍼
 - 모의매매 주간 기록: [2026-12-10 보고](docs/paper-trading/2026-12-10.md) (보고 시점 스냅샷, 실전 주문 없음). `scripts/record_paper_weekly.py`가 날짜별 Markdown·JSON을 생성하며 `dg1-paper-weekly-summary`가 월·목 08:30 KST에 게시한다. 같은 날짜 재실행은 건너뛴다.
 - **프로퍼 배리어 페이퍼**: PR #3~#5의 방향성 `proper_barrier` 전략을 Bybit 메인넷 **공개 데이터만**으로 연속 모의 실행하는 별도 러너. 기존 실시간 매매 프로세스·API 키·주문 경로는 변경하지 않는다. [Termux 실행·한계](docs/PROPER-BARRIER-PAPER.md).
+- **예측 오차 배리어 페이퍼**: 같은 공개 데이터로 매 봉 결과보다 먼저 예측을 등록하고, 빗나간 정도(놀라움)만큼 내부 모델을 정밀도 가중으로 고치며, 기대 자유 에너지가 음수일 때만 가상 진입하는 별도 러너. 주문 경로·API 키 없음. [구조·실행](docs/PREDICTIVE-BARRIER-PAPER.md).
 - 운영: agent:daeguru (Daegu Agent Crew)
