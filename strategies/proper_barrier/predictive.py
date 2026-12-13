@@ -285,4 +285,3 @@ def decide(state: ModelState, pred: Prediction, cfg: PredictiveConfig, *, barrie
         reason = "ambiguity_exceeds_edge" if min(-edge_long, -edge_short) < 0 else "no_edge_after_costs"
         return Decision("flat", reason, expected_return=0.0, **base)
     return Decision(action, "free_energy_minimised", expected_return=round(edge, 6), **base)
-
