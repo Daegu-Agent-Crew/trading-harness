@@ -34,4 +34,5 @@
 - 모의매매 주간 기록: [2026-12-10 보고](docs/paper-trading/2026-12-10.md) (보고 시점 스냅샷, 실전 주문 없음). `scripts/record_paper_weekly.py`가 날짜별 Markdown·JSON을 생성하며 `dg1-paper-weekly-summary`가 월·목 08:30 KST에 게시한다. 같은 날짜 재실행은 건너뛴다.
 - **프로퍼 배리어 페이퍼**: PR #3~#5의 방향성 `proper_barrier` 전략을 Bybit 메인넷 **공개 데이터만**으로 연속 모의 실행하는 별도 러너. 기존 실시간 매매 프로세스·API 키·주문 경로는 변경하지 않는다. [Termux 실행·한계](docs/PROPER-BARRIER-PAPER.md).
 - **예측 오차 배리어 페이퍼**: 같은 공개 데이터로 매 봉 결과보다 먼저 예측을 등록하고, 빗나간 정도(놀라움)만큼 내부 모델을 정밀도 가중으로 고치며, 기대 자유 에너지가 음수일 때만 가상 진입하는 별도 러너. 주문 경로·API 키 없음. [구조·실행](docs/PREDICTIVE-BARRIER-PAPER.md). 우위가 사라지면 매매만 멈추는 감시, 국면별 보정·관망, 표본 밖 검증을 통과한 설정만 바꾸는 재검증, 연속·하루 손실 킬스위치: [가드레일](docs/PREDICTIVE-GUARDRAILS.md).
+- **러너 아이디어 백테스트(참고자료, 실제 데이터 검증 완료 — 통과 0개)**: 메타 라벨링·펀딩비 쏠림·시간대 효과를 비용과 실제 펀딩비를 빼고 표본 밖에서 매수 보유·모델 단독과 비교하는 오프라인 도구. Binance 실데이터로 사전등록 v1 7개·v2 6개 변형 전부 탈락(0/7, 0/6). [설명·실행](docs/RUNNER-IDEAS-BACKTEST.md), [사전등록 v1](docs/RUNNER-IDEAS-PREREG.md), [v2](docs/RUNNER-IDEAS-PREREG-V2.md), [v2 결과](docs/runner-ideas-v2/SUMMARY-ko.md).
 - 운영: agent:daeguru (Daegu Agent Crew)
