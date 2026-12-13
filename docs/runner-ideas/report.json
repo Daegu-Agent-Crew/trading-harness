@@ -1,0 +1,887 @@
+{
+  "synthetic": false,
+  "data_label": "data/history",
+  "span": "2021-01-01 .. 2026-11-30 BTCUSDT, ETHUSDT",
+  "config": {
+    "barrier_pct": 0.02,
+    "max_hold_bars": 24,
+    "warmup_days": 365,
+    "round_trip_bps": 21.0,
+    "variants_tested": 7
+  },
+  "oos": {
+    "0_buy_hold": {
+      "pooled": {
+        "mean_net_bps": -4456.03,
+        "total_return_pct": -44.56,
+        "max_drawdown_pct": 72.04,
+        "trades": 2,
+        "t_stat": 0.0,
+        "win_rate": 0.0,
+        "p_value": 1.0,
+        "by_year": {}
+      },
+      "per_symbol": {
+        "BTCUSDT": {
+          "trades": 1,
+          "win_rate": 0.0,
+          "mean_net_bps": -468.1,
+          "mean_gross_bps": 2773.14,
+          "mean_funding_bps": -3220.23,
+          "t_stat": 0.0,
+          "p_value": 1.0,
+          "total_return_pct": -4.68,
+          "max_drawdown_pct": 67.39
+        },
+        "ETHUSDT": {
+          "trades": 1,
+          "win_rate": 0.0,
+          "mean_net_bps": -8443.97,
+          "mean_gross_bps": -5526.55,
+          "mean_funding_bps": -2896.42,
+          "t_stat": 0.0,
+          "p_value": 1.0,
+          "total_return_pct": -84.44,
+          "max_drawdown_pct": 76.69
+        }
+      }
+    },
+    "1_model_alone": {
+      "pooled": {
+        "trades": 347,
+        "win_rate": 0.4755,
+        "mean_net_bps": -10.34,
+        "mean_gross_bps": 12.53,
+        "mean_funding_bps": -1.87,
+        "t_stat": -0.74,
+        "p_value": 0.7691,
+        "total_return_pct": -18.87,
+        "max_drawdown_pct": 20.22,
+        "by_year": {
+          "2022": {
+            "trades": 75,
+            "mean_net_bps": -36.26,
+            "sum_net_pct": -27.19
+          },
+          "2023": {
+            "trades": 42,
+            "mean_net_bps": 1.7,
+            "sum_net_pct": 0.71
+          },
+          "2024": {
+            "trades": 91,
+            "mean_net_bps": 0.83,
+            "sum_net_pct": 0.75
+          },
+          "2025": {
+            "trades": 51,
+            "mean_net_bps": 1.63,
+            "sum_net_pct": 0.83
+          },
+          "2026": {
+            "trades": 88,
+            "mean_net_bps": -12.48,
+            "sum_net_pct": -10.98
+          }
+        }
+      },
+      "per_symbol": {
+        "BTCUSDT": {
+          "trades": 147,
+          "win_rate": 0.4762,
+          "mean_net_bps": -2.88,
+          "mean_gross_bps": 20.21,
+          "mean_funding_bps": -2.09,
+          "t_stat": -0.14,
+          "p_value": 0.5569,
+          "total_return_pct": -8.21,
+          "max_drawdown_pct": 15.84
+        },
+        "ETHUSDT": {
+          "trades": 200,
+          "win_rate": 0.475,
+          "mean_net_bps": -15.82,
+          "mean_gross_bps": 6.89,
+          "mean_funding_bps": -1.71,
+          "t_stat": -0.81,
+          "p_value": 0.7923,
+          "total_return_pct": -32.42,
+          "max_drawdown_pct": 38.01
+        }
+      }
+    },
+    "2_breakout_alone": {
+      "pooled": {
+        "trades": 4509,
+        "win_rate": 0.444,
+        "mean_net_bps": -19.6,
+        "mean_gross_bps": 1.62,
+        "mean_funding_bps": -0.22,
+        "t_stat": -5.64,
+        "p_value": 1.0,
+        "total_return_pct": -99.12,
+        "max_drawdown_pct": 99.16,
+        "by_year": {
+          "2022": {
+            "trades": 1062,
+            "mean_net_bps": -18.03,
+            "sum_net_pct": -191.49
+          },
+          "2023": {
+            "trades": 777,
+            "mean_net_bps": -18.75,
+            "sum_net_pct": -145.67
+          },
+          "2024": {
+            "trades": 965,
+            "mean_net_bps": -25.41,
+            "sum_net_pct": -245.17
+          },
+          "2025": {
+            "trades": 936,
+            "mean_net_bps": -21.32,
+            "sum_net_pct": -199.59
+          },
+          "2026": {
+            "trades": 769,
+            "mean_net_bps": -13.24,
+            "sum_net_pct": -101.83
+          }
+        }
+      },
+      "per_symbol": {
+        "BTCUSDT": {
+          "trades": 2077,
+          "win_rate": 0.4372,
+          "mean_net_bps": -19.13,
+          "mean_gross_bps": 2.05,
+          "mean_funding_bps": -0.18,
+          "t_stat": -4.16,
+          "p_value": 1.0,
+          "total_return_pct": -98.81,
+          "max_drawdown_pct": 98.83
+        },
+        "ETHUSDT": {
+          "trades": 2432,
+          "win_rate": 0.4498,
+          "mean_net_bps": -20.0,
+          "mean_gross_bps": 1.26,
+          "mean_funding_bps": -0.26,
+          "t_stat": -3.91,
+          "p_value": 1.0,
+          "total_return_pct": -99.65,
+          "max_drawdown_pct": 99.69
+        }
+      }
+    },
+    "2a_breakout_model_agrees": {
+      "pooled": {
+        "trades": 3302,
+        "win_rate": 0.4567,
+        "mean_net_bps": -15.78,
+        "mean_gross_bps": 5.74,
+        "mean_funding_bps": -0.52,
+        "t_stat": -3.77,
+        "p_value": 0.9999,
+        "total_return_pct": -94.18,
+        "max_drawdown_pct": 95.58,
+        "by_year": {
+          "2022": {
+            "trades": 825,
+            "mean_net_bps": -11.85,
+            "sum_net_pct": -97.77
+          },
+          "2023": {
+            "trades": 629,
+            "mean_net_bps": -24.94,
+            "sum_net_pct": -156.86
+          },
+          "2024": {
+            "trades": 727,
+            "mean_net_bps": -19.44,
+            "sum_net_pct": -141.32
+          },
+          "2025": {
+            "trades": 595,
+            "mean_net_bps": -18.46,
+            "sum_net_pct": -109.81
+          },
+          "2026": {
+            "trades": 526,
+            "mean_net_bps": -2.91,
+            "sum_net_pct": -15.29
+          }
+        }
+      },
+      "per_symbol": {
+        "BTCUSDT": {
+          "trades": 1475,
+          "win_rate": 0.4461,
+          "mean_net_bps": -17.87,
+          "mean_gross_bps": 3.68,
+          "mean_funding_bps": -0.55,
+          "t_stat": -3.16,
+          "p_value": 0.9992,
+          "total_return_pct": -94.96,
+          "max_drawdown_pct": 96.0
+        },
+        "ETHUSDT": {
+          "trades": 1827,
+          "win_rate": 0.4652,
+          "mean_net_bps": -14.09,
+          "mean_gross_bps": 7.41,
+          "mean_funding_bps": -0.51,
+          "t_stat": -2.34,
+          "p_value": 0.9904,
+          "total_return_pct": -95.85,
+          "max_drawdown_pct": 97.17
+        }
+      },
+      "verdict": {
+        "bonferroni_alpha": 0.0071,
+        "positive_year_share": 0.0,
+        "positive_in_every_symbol": false,
+        "edge_after_costs": false,
+        "beats_reference": true,
+        "worth_adding": false,
+        "reference": "2_breakout_alone"
+      }
+    },
+    "2b_breakout_meta_learned": {
+      "pooled": {
+        "trades": 165,
+        "win_rate": 0.4848,
+        "mean_net_bps": -11.37,
+        "mean_gross_bps": 9.17,
+        "mean_funding_bps": 0.45,
+        "t_stat": -0.57,
+        "p_value": 0.7165,
+        "total_return_pct": -10.17,
+        "max_drawdown_pct": 15.47,
+        "by_year": {
+          "2022": {
+            "trades": 107,
+            "mean_net_bps": -15.21,
+            "sum_net_pct": -16.27
+          },
+          "2023": {
+            "trades": 44,
+            "mean_net_bps": 8.07,
+            "sum_net_pct": 3.55
+          },
+          "2024": {
+            "trades": 11,
+            "mean_net_bps": 8.84,
+            "sum_net_pct": 0.97
+          },
+          "2025": {
+            "trades": 3,
+            "mean_net_bps": -233.9,
+            "sum_net_pct": -7.02
+          }
+        }
+      },
+      "per_symbol": {
+        "BTCUSDT": {
+          "trades": 77,
+          "win_rate": 0.4675,
+          "mean_net_bps": -7.67,
+          "mean_gross_bps": 12.76,
+          "mean_funding_bps": 0.56,
+          "t_stat": -0.26,
+          "p_value": 0.6041,
+          "total_return_pct": -8.05,
+          "max_drawdown_pct": 15.38
+        },
+        "ETHUSDT": {
+          "trades": 88,
+          "win_rate": 0.5,
+          "mean_net_bps": -14.61,
+          "mean_gross_bps": 6.03,
+          "mean_funding_bps": 0.36,
+          "t_stat": -0.53,
+          "p_value": 0.7032,
+          "total_return_pct": -14.58,
+          "max_drawdown_pct": 29.18
+        }
+      },
+      "verdict": {
+        "bonferroni_alpha": 0.0071,
+        "positive_year_share": 0.5,
+        "positive_in_every_symbol": false,
+        "edge_after_costs": false,
+        "beats_reference": true,
+        "worth_adding": false,
+        "reference": "2_breakout_alone"
+      }
+    },
+    "3a_funding_contrarian": {
+      "pooled": {
+        "trades": 745,
+        "win_rate": 0.4953,
+        "mean_net_bps": -11.91,
+        "mean_gross_bps": 8.06,
+        "mean_funding_bps": 1.03,
+        "t_stat": -1.22,
+        "p_value": 0.888,
+        "total_return_pct": -39.97,
+        "max_drawdown_pct": 51.59,
+        "by_year": {
+          "2022": {
+            "trades": 188,
+            "mean_net_bps": -15.74,
+            "sum_net_pct": -29.59
+          },
+          "2023": {
+            "trades": 127,
+            "mean_net_bps": 40.07,
+            "sum_net_pct": 50.89
+          },
+          "2024": {
+            "trades": 170,
+            "mean_net_bps": -24.46,
+            "sum_net_pct": -41.59
+          },
+          "2025": {
+            "trades": 140,
+            "mean_net_bps": -23.96,
+            "sum_net_pct": -33.55
+          },
+          "2026": {
+            "trades": 120,
+            "mean_net_bps": -29.07,
+            "sum_net_pct": -34.88
+          }
+        }
+      },
+      "per_symbol": {
+        "BTCUSDT": {
+          "trades": 335,
+          "win_rate": 0.4657,
+          "mean_net_bps": -12.88,
+          "mean_gross_bps": 7.25,
+          "mean_funding_bps": 0.87,
+          "t_stat": -1.06,
+          "p_value": 0.8549,
+          "total_return_pct": -40.25,
+          "max_drawdown_pct": 57.29
+        },
+        "ETHUSDT": {
+          "trades": 410,
+          "win_rate": 0.5195,
+          "mean_net_bps": -11.11,
+          "mean_gross_bps": 8.72,
+          "mean_funding_bps": 1.17,
+          "t_stat": -0.75,
+          "p_value": 0.7741,
+          "total_return_pct": -47.26,
+          "max_drawdown_pct": 52.75
+        }
+      },
+      "verdict": {
+        "bonferroni_alpha": 0.0071,
+        "positive_year_share": 0.2,
+        "positive_in_every_symbol": false,
+        "edge_after_costs": false,
+        "beats_reference": true,
+        "worth_adding": false,
+        "reference": null
+      }
+    },
+    "3b_model_skip_crowded": {
+      "pooled": {
+        "trades": 283,
+        "win_rate": 0.4947,
+        "mean_net_bps": 5.38,
+        "mean_gross_bps": 28.03,
+        "mean_funding_bps": -1.65,
+        "t_stat": 0.36,
+        "p_value": 0.3608,
+        "total_return_pct": 5.48,
+        "max_drawdown_pct": 15.82,
+        "by_year": {
+          "2022": {
+            "trades": 57,
+            "mean_net_bps": -14.67,
+            "sum_net_pct": -8.36
+          },
+          "2023": {
+            "trades": 38,
+            "mean_net_bps": 29.17,
+            "sum_net_pct": 11.09
+          },
+          "2024": {
+            "trades": 69,
+            "mean_net_bps": 13.46,
+            "sum_net_pct": 9.29
+          },
+          "2025": {
+            "trades": 50,
+            "mean_net_bps": 3.44,
+            "sum_net_pct": 1.72
+          },
+          "2026": {
+            "trades": 69,
+            "mean_net_bps": 2.16,
+            "sum_net_pct": 1.49
+          }
+        }
+      },
+      "per_symbol": {
+        "BTCUSDT": {
+          "trades": 128,
+          "win_rate": 0.5,
+          "mean_net_bps": 12.55,
+          "mean_gross_bps": 35.52,
+          "mean_funding_bps": -1.97,
+          "t_stat": 0.6,
+          "p_value": 0.2744,
+          "total_return_pct": 13.33,
+          "max_drawdown_pct": 12.85
+        },
+        "ETHUSDT": {
+          "trades": 155,
+          "win_rate": 0.4903,
+          "mean_net_bps": -0.54,
+          "mean_gross_bps": 21.84,
+          "mean_funding_bps": -1.38,
+          "t_stat": -0.03,
+          "p_value": 0.5101,
+          "total_return_pct": -6.17,
+          "max_drawdown_pct": 23.68
+        }
+      },
+      "verdict": {
+        "bonferroni_alpha": 0.0071,
+        "positive_year_share": 0.8,
+        "positive_in_every_symbol": false,
+        "edge_after_costs": false,
+        "removed_trades": {
+          "trades": 95,
+          "win_rate": 0.4105,
+          "mean_net_bps": -57.54,
+          "mean_gross_bps": -33.56,
+          "mean_funding_bps": -2.97,
+          "t_stat": -1.99,
+          "p_value": 0.9769,
+          "total_return_pct": -44.32,
+          "max_drawdown_pct": 47.38
+        },
+        "improves_model": false,
+        "worth_adding": false,
+        "reference": "1_model_alone"
+      }
+    },
+    "4a_hour_drift_1h": {
+      "pooled": {
+        "trades": 4485,
+        "win_rate": 0.2562,
+        "mean_net_bps": -22.51,
+        "mean_gross_bps": -1.51,
+        "mean_funding_bps": 0.0,
+        "t_stat": -22.41,
+        "p_value": 1.0,
+        "total_return_pct": -99.38,
+        "max_drawdown_pct": 99.38,
+        "by_year": {
+          "2022": {
+            "trades": 1665,
+            "mean_net_bps": -24.29,
+            "sum_net_pct": -404.44
+          },
+          "2023": {
+            "trades": 875,
+            "mean_net_bps": -21.26,
+            "sum_net_pct": -186.04
+          },
+          "2024": {
+            "trades": 580,
+            "mean_net_bps": -23.89,
+            "sum_net_pct": -138.55
+          },
+          "2025": {
+            "trades": 162,
+            "mean_net_bps": -15.55,
+            "sum_net_pct": -25.19
+          },
+          "2026": {
+            "trades": 1203,
+            "mean_net_bps": -21.22,
+            "sum_net_pct": -255.26
+          }
+        }
+      },
+      "per_symbol": {
+        "BTCUSDT": {
+          "trades": 2000,
+          "win_rate": 0.2375,
+          "mean_net_bps": -23.31,
+          "mean_gross_bps": -2.31,
+          "mean_funding_bps": 0.0,
+          "t_stat": -18.1,
+          "p_value": 1.0,
+          "total_return_pct": -99.09,
+          "max_drawdown_pct": 99.1
+        },
+        "ETHUSDT": {
+          "trades": 2485,
+          "win_rate": 0.2712,
+          "mean_net_bps": -21.86,
+          "mean_gross_bps": -0.86,
+          "mean_funding_bps": 0.0,
+          "t_stat": -14.7,
+          "p_value": 1.0,
+          "total_return_pct": -99.59,
+          "max_drawdown_pct": 99.61
+        }
+      },
+      "verdict": {
+        "bonferroni_alpha": 0.0071,
+        "positive_year_share": 0.0,
+        "positive_in_every_symbol": false,
+        "edge_after_costs": false,
+        "beats_reference": true,
+        "worth_adding": false,
+        "reference": null
+      }
+    },
+    "4b_model_busy_hours": {
+      "pooled": {
+        "trades": 231,
+        "win_rate": 0.4589,
+        "mean_net_bps": -30.69,
+        "mean_gross_bps": -7.37,
+        "mean_funding_bps": -2.32,
+        "t_stat": -1.85,
+        "p_value": 0.9677,
+        "total_return_pct": -31.13,
+        "max_drawdown_pct": 31.51,
+        "by_year": {
+          "2022": {
+            "trades": 38,
+            "mean_net_bps": -94.76,
+            "sum_net_pct": -36.01
+          },
+          "2023": {
+            "trades": 26,
+            "mean_net_bps": -49.2,
+            "sum_net_pct": -12.79
+          },
+          "2024": {
+            "trades": 56,
+            "mean_net_bps": 5.56,
+            "sum_net_pct": 3.11
+          },
+          "2025": {
+            "trades": 37,
+            "mean_net_bps": -20.88,
+            "sum_net_pct": -7.73
+          },
+          "2026": {
+            "trades": 74,
+            "mean_net_bps": -23.6,
+            "sum_net_pct": -17.47
+          }
+        }
+      },
+      "per_symbol": {
+        "BTCUSDT": {
+          "trades": 90,
+          "win_rate": 0.4556,
+          "mean_net_bps": -24.94,
+          "mean_gross_bps": -1.43,
+          "mean_funding_bps": -2.51,
+          "t_stat": -1.01,
+          "p_value": 0.8441,
+          "total_return_pct": -22.05,
+          "max_drawdown_pct": 22.05
+        },
+        "ETHUSDT": {
+          "trades": 141,
+          "win_rate": 0.461,
+          "mean_net_bps": -34.35,
+          "mean_gross_bps": -11.16,
+          "mean_funding_bps": -2.19,
+          "t_stat": -1.54,
+          "p_value": 0.9388,
+          "total_return_pct": -41.39,
+          "max_drawdown_pct": 42.83
+        }
+      },
+      "verdict": {
+        "bonferroni_alpha": 0.0071,
+        "positive_year_share": 0.2,
+        "positive_in_every_symbol": false,
+        "edge_after_costs": false,
+        "removed_trades": {
+          "trades": 261,
+          "win_rate": 0.4674,
+          "mean_net_bps": -10.05,
+          "mean_gross_bps": 12.83,
+          "mean_funding_bps": -1.89,
+          "t_stat": -0.62,
+          "p_value": 0.7333,
+          "total_return_pct": -29.61,
+          "max_drawdown_pct": 41.89
+        },
+        "improves_model": false,
+        "worth_adding": false,
+        "reference": "1_model_alone"
+      }
+    },
+    "4c_model_quiet_hours": {
+      "pooled": {
+        "trades": 311,
+        "win_rate": 0.4727,
+        "mean_net_bps": -12.07,
+        "mean_gross_bps": 10.74,
+        "mean_funding_bps": -1.81,
+        "t_stat": -0.82,
+        "p_value": 0.7934,
+        "total_return_pct": -19.26,
+        "max_drawdown_pct": 25.26,
+        "by_year": {
+          "2022": {
+            "trades": 67,
+            "mean_net_bps": -10.26,
+            "sum_net_pct": -6.88
+          },
+          "2023": {
+            "trades": 38,
+            "mean_net_bps": -4.97,
+            "sum_net_pct": -1.89
+          },
+          "2024": {
+            "trades": 83,
+            "mean_net_bps": 11.02,
+            "sum_net_pct": 9.15
+          },
+          "2025": {
+            "trades": 43,
+            "mean_net_bps": -20.78,
+            "sum_net_pct": -8.94
+          },
+          "2026": {
+            "trades": 80,
+            "mean_net_bps": -36.22,
+            "sum_net_pct": -28.98
+          }
+        }
+      },
+      "per_symbol": {
+        "BTCUSDT": {
+          "trades": 132,
+          "win_rate": 0.4773,
+          "mean_net_bps": -8.33,
+          "mean_gross_bps": 14.71,
+          "mean_funding_bps": -2.04,
+          "t_stat": -0.39,
+          "p_value": 0.6509,
+          "total_return_pct": -13.92,
+          "max_drawdown_pct": 19.08
+        },
+        "ETHUSDT": {
+          "trades": 179,
+          "win_rate": 0.4693,
+          "mean_net_bps": -14.83,
+          "mean_gross_bps": 7.81,
+          "mean_funding_bps": -1.64,
+          "t_stat": -0.73,
+          "p_value": 0.7686,
+          "total_return_pct": -28.16,
+          "max_drawdown_pct": 37.36
+        }
+      },
+      "verdict": {
+        "bonferroni_alpha": 0.0071,
+        "positive_year_share": 0.2,
+        "positive_in_every_symbol": false,
+        "edge_after_costs": false,
+        "removed_trades": {
+          "trades": 116,
+          "win_rate": 0.4569,
+          "mean_net_bps": -20.27,
+          "mean_gross_bps": 2.73,
+          "mean_funding_bps": -2.0,
+          "t_stat": -0.83,
+          "p_value": 0.7975,
+          "total_return_pct": -24.04,
+          "max_drawdown_pct": 42.07
+        },
+        "improves_model": false,
+        "worth_adding": false,
+        "reference": "1_model_alone"
+      }
+    }
+  },
+  "diagnostics": {
+    "hour_of_day_utc_oos": {
+      "0": {
+        "n": 3590,
+        "mean_bps": 0.41,
+        "t": 0.38,
+        "mean_abs_bps": 41.0
+      },
+      "1": {
+        "n": 3590,
+        "mean_bps": -3.28,
+        "t": -2.74,
+        "mean_abs_bps": 42.9
+      },
+      "2": {
+        "n": 3590,
+        "mean_bps": -0.34,
+        "t": -0.35,
+        "mean_abs_bps": 37.4
+      },
+      "3": {
+        "n": 3590,
+        "mean_bps": 0.79,
+        "t": 0.88,
+        "mean_abs_bps": 32.6
+      },
+      "4": {
+        "n": 3590,
+        "mean_bps": 0.78,
+        "t": 1.06,
+        "mean_abs_bps": 28.2
+      },
+      "5": {
+        "n": 3590,
+        "mean_bps": 0.63,
+        "t": 0.77,
+        "mean_abs_bps": 30.5
+      },
+      "6": {
+        "n": 3590,
+        "mean_bps": -0.75,
+        "t": -0.83,
+        "mean_abs_bps": 31.5
+      },
+      "7": {
+        "n": 3590,
+        "mean_bps": 0.13,
+        "t": 0.15,
+        "mean_abs_bps": 32.1
+      },
+      "8": {
+        "n": 3590,
+        "mean_bps": 1.4,
+        "t": 1.45,
+        "mean_abs_bps": 35.1
+      },
+      "9": {
+        "n": 3590,
+        "mean_bps": 0.66,
+        "t": 0.81,
+        "mean_abs_bps": 32.0
+      },
+      "10": {
+        "n": 3590,
+        "mean_bps": 0.07,
+        "t": 0.08,
+        "mean_abs_bps": 30.4
+      },
+      "11": {
+        "n": 3590,
+        "mean_bps": 1.62,
+        "t": 1.98,
+        "mean_abs_bps": 31.6
+      },
+      "12": {
+        "n": 3590,
+        "mean_bps": -0.33,
+        "t": -0.31,
+        "mean_abs_bps": 37.7
+      },
+      "13": {
+        "n": 3590,
+        "mean_bps": -3.37,
+        "t": -2.69,
+        "mean_abs_bps": 48.9
+      },
+      "14": {
+        "n": 3590,
+        "mean_bps": -0.56,
+        "t": -0.38,
+        "mean_abs_bps": 58.6
+      },
+      "15": {
+        "n": 3590,
+        "mean_bps": -0.76,
+        "t": -0.54,
+        "mean_abs_bps": 54.7
+      },
+      "16": {
+        "n": 3590,
+        "mean_bps": -1.06,
+        "t": -0.92,
+        "mean_abs_bps": 44.5
+      },
+      "17": {
+        "n": 3590,
+        "mean_bps": 0.15,
+        "t": 0.13,
+        "mean_abs_bps": 46.5
+      },
+      "18": {
+        "n": 3590,
+        "mean_bps": -0.95,
+        "t": -0.86,
+        "mean_abs_bps": 42.3
+      },
+      "19": {
+        "n": 3590,
+        "mean_bps": -1.07,
+        "t": -0.93,
+        "mean_abs_bps": 41.7
+      },
+      "20": {
+        "n": 3590,
+        "mean_bps": 1.86,
+        "t": 1.69,
+        "mean_abs_bps": 40.7
+      },
+      "21": {
+        "n": 3590,
+        "mean_bps": 1.13,
+        "t": 1.0,
+        "mean_abs_bps": 40.0
+      },
+      "22": {
+        "n": 3590,
+        "mean_bps": 3.26,
+        "t": 3.11,
+        "mean_abs_bps": 39.5
+      },
+      "23": {
+        "n": 3590,
+        "mean_bps": -1.91,
+        "t": -2.1,
+        "mean_abs_bps": 34.7
+      }
+    },
+    "funding_z_forward_24h_oos": {
+      "-1<z<1": {
+        "n": 7313,
+        "fwd24h_mean_bps": -0.8
+      },
+      "z<=-2": {
+        "n": 450,
+        "fwd24h_mean_bps": 60.4
+      },
+      "-2<z<=-1": {
+        "n": 1334,
+        "fwd24h_mean_bps": 10.6
+      },
+      "1<=z<2": {
+        "n": 1457,
+        "fwd24h_mean_bps": -7.5
+      },
+      "z>=2": {
+        "n": 210,
+        "fwd24h_mean_bps": 41.3
+      }
+    }
+  }
+}

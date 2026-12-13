@@ -1,6 +1,6 @@
 # 러너 아이디어 2·3·4 백테스트 — 참고자료
 
-> **상태: 실제 데이터로 아직 검증하지 않음.** 이 코드를 만든 작업 환경에서는 거래소 과거 데이터 주소가 막혀 있어 합성 가격으로 코드 동작만 확인했다. 합성 결과는 수익 증거가 아니다. 아래 명령으로 실제 데이터를 받아 돌려야 판정이 나온다.
+> **상태: 실제 데이터로 검증 완료 — 7개 변형 전부 탈락, 통과 0개 (2026-12-14).** Binance USD-M 선물 월별 공개 아카이브(`data.binance.vision`, SHA-256 검증)로 2021-01 ~ 2026-11 BTCUSDT·ETHUSDT 1시간봉·펀딩비를 받아 실제로 돌린 결과, 사전등록 기준(거래 100건 이상·거래당 평균 순수익 > 0·단측 p < 0.0071·BTC와 ETH 각각 플러스·표본 밖 연도의 60% 이상 플러스)을 넘은 변형이 하나도 없었다. 어떤 변형도 왕복 비용 21bp를 넘는 비용 전 총엣지를 만들지 못했다. 3b(모델+쏠림 회피)만 순수익 +5.38bp였으나 t=0.36, ETH −0.54bp로 유의성·양심볼 조건에서 탈락했다. 결과는 [report.md](runner-ideas/report.md)·[SUMMARY-ko.md](runner-ideas/SUMMARY-ko.md)·[report.json](runner-ideas/report.json)에 아카이브했고, 결과를 본 뒤 임계값·시간대·특징은 바꾸지 않았다(바꾸면 그건 증거가 아니라 새 가설이다). 실행 로그와 원본 CSV(`data/history/`)는 git에 올리지 않았다.
 
 예측 러너(`scripts/run_predictive_barrier_paper.py`)에 붙일 수 있는 세 아이디어가 **수수료·슬리피지·펀딩비를 빼고도, 학습에 쓰지 않은 구간에서** 돈을 버는지 확인하는 오프라인 연구 도구다. 실주문·API 키·계좌와 무관하다. 규칙과 통과 기준은 [RUNNER-IDEAS-PREREG.md](RUNNER-IDEAS-PREREG.md)에 미리 고정했다.
 
@@ -65,7 +65,7 @@ python scripts/backtest_runner_ideas.py --out reports/runner-ideas
 ```
 
 - Bybit이 막힌 곳에서는 `--source bybit`를 빼면 Binance 공개 아카이브에서 받는다. 두 거래소 가격·펀딩비는 비슷하지만 같지 않다.
-- 데이터는 `data/history/`, 결과는 `reports/runner-ideas/report.md`와 `report.json`에 생기며 둘 다 git에 올라가지 않는다.
+- 데이터는 `data/history/`, 결과는 `reports/runner-ideas/report.md`와 `report.json`에 생긴다. 둘 다 `.gitignore` 대상이라 작업 사본에서는 git에 올라가지 않는다. 2026-12-14 실행 결과만 `docs/runner-ideas/`에 복사해 아카이브했다.
 - 표준 라이브러리만 쓴다. 두 심볼 6년치 기준 일반 PC에서 수십 초 걸린다.
 - 배관 점검: `python scripts/backtest_runner_ideas.py --synthetic` (생성한 가격, 결과에 SYNTHETIC 표시).
 
