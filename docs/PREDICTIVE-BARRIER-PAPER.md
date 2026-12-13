@@ -11,6 +11,10 @@ python3 scripts/run_predictive_barrier_paper.py --symbol BTCUSDT --interval 30
 
 기본 장부 `.paper/predictive_barrier.sqlite3`, 로그 `.paper/predictive-barrier.jsonl`(20 MB × 5 = 최대 100 MB 회전). 기존 페이퍼 DB를 지정하면 거부한다. 심볼·자본·파라미터를 바꿀 때는 새 `--db`를 쓴다. 조절값: `--ambiguity-k`(불확실성 벌점 세기, 기본 1.0), `--min-resolved`(행동 전 필요한 해소 예측 수, 기본 30).
 
+가드레일 조절값: `--daily-loss-pct`(하루 손실 한도, 기본 0.02), `--max-loss-streak`(연속 손실 횟수, 기본 3), `--loss-cooldown-bars`(동결 시간, 기본 24), `--revalidate-every`(재검증 주기, 기본 24봉), `--no-revalidation`.
+
+**2026-12-13 업데이트:** 알파 소멸 감시, 국면별 보정·관망, 오프라인 워크포워드 재검증, 연속 손실·하루 손실 킬스위치가 추가되었다. 판단 순서와 기준값은 [PREDICTIVE-GUARDRAILS.md](PREDICTIVE-GUARDRAILS.md) 참고. PR #12 때 만든 장부는 그대로 이어서 쓸 수 있다.
+
 ## 뇌과학 개념 → 매매 구조 대응
 
 | 개념 | 이 러너에서 |

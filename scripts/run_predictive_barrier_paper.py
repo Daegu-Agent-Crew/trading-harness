@@ -15,6 +15,12 @@ Every closed hourly bar:
   4. (newest bar only) the action with the lowest expected free energy is taken
      on the paper book: long, short or stay flat
 See docs/PREDICTIVE-BARRIER-PAPER.md.
+
+Around the model (docs/PREDICTIVE-GUARDRAILS.md):
+  * every bar is stored; every 24 bars an offline walk-forward re-validation may
+    swap in better learning settings, only if they win out of sample
+  * before any entry, fixed rules the model cannot change are checked in order:
+    daily loss limit, losing-streak cooldown, alpha-decay watch, regime sit-out
 """
 from __future__ import annotations
 
@@ -24,7 +30,7 @@ import math
 import sqlite3
 import sys
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -36,10 +42,13 @@ from harness.risk import drawdown_triggered, symbol_weight_violation
 from scripts.run_proper_barrier_paper import (FEE_PER_SIDE, HOUR_MS, MarketFrame, _positive, emit_record,
                                               execution_price, fetch_frame, make_record_logger)
 from strategies.proper_barrier import BarrierConfig
+from strategies.proper_barrier.controls import (ControlConfig, alpha_watch, brier_window, daily_loss_breached,
+                                                loss_streak, loss_streak_blocked, regime_blocked, utc_day)
 from strategies.proper_barrier.predictive import (FEATURES, LN2, ModelState, Prediction, PredictiveConfig,
                                                   barrier_outcome,
                                                   decide, forget, predict, resolve, sensory_step,
                                                   volatility_shock)
+from strategies.proper_barrier.revalidate import RevalidationConfig, params_of, revalidate
 from strategies.proper_barrier.strategy import total_friction_pct
 
 ENGINE = "predictive_barrier_paper_v1"
@@ -47,13 +56,23 @@ ROLLING_WINDOW = 50
 MODE = "PUBLIC_PAPER_ONLY"
 
 
+def _extends(old: object, new: object) -> bool:
+    """True when ``new`` only adds keys to ``old`` (a book written before new settings existed)."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        return all(k in new and _extends(v, new[k]) for k, v in old.items())
+    return old == new
+
+
 class PredictiveBook:
     """SQLite paper account plus the persistent internal model and its forecast ledger."""
 
     def __init__(self, path: Path, cfg: BarrierConfig, capital: float,
-                 pcfg: PredictiveConfig | None = None) -> None:
+                 pcfg: PredictiveConfig | None = None, ccfg: ControlConfig | None = None,
+                 rcfg: RevalidationConfig | None = None) -> None:
         cfg.validate()
         pcfg = (pcfg or PredictiveConfig()).validate()
+        ccfg = (ccfg or ControlConfig()).validate()
+        rcfg = (rcfg or RevalidationConfig()).validate()
         capital = _positive(capital, "capital")
         if cfg.max_notional_usd > capital * 0.20:
             raise ValueError("max_notional_exceeds_symbol_cap")
@@ -75,20 +94,34 @@ class PredictiveBook:
         self.db.execute("CREATE TABLE IF NOT EXISTS trades (id INTEGER PRIMARY KEY, symbol TEXT NOT NULL, bar_ms INTEGER NOT NULL, entry_ms INTEGER NOT NULL, side TEXT NOT NULL, qty REAL NOT NULL, notional REAL NOT NULL, entry_price REAL NOT NULL, entry_fee REAL NOT NULL, entry_mark REAL NOT NULL, p_model REAL NOT NULL, expected_net_pnl REAL NOT NULL, status TEXT NOT NULL, exit_ms INTEGER, exit_price REAL, exit_reason TEXT, net_pnl REAL, pnl_error REAL)")
         self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS trade_signal ON trades(symbol,bar_ms)")
         self.db.execute("CREATE TABLE IF NOT EXISTS halt (symbol TEXT PRIMARY KEY, reason TEXT NOT NULL)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS bars (symbol TEXT NOT NULL, bar_ms INTEGER NOT NULL, close REAL NOT NULL, PRIMARY KEY (symbol, bar_ms))")
+        self.db.execute("CREATE TABLE IF NOT EXISTS controls (symbol TEXT PRIMARY KEY, state TEXT NOT NULL)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS days (symbol TEXT NOT NULL, day TEXT NOT NULL, start_equity REAL NOT NULL, tripped INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (symbol, day))")
+        self.db.execute("CREATE TABLE IF NOT EXISTS active_params (symbol TEXT PRIMARY KEY, params TEXT NOT NULL, since_bar_ms INTEGER NOT NULL)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS revalidations (symbol TEXT NOT NULL, bar_ms INTEGER NOT NULL, status TEXT NOT NULL, report TEXT NOT NULL, PRIMARY KEY (symbol, bar_ms))")
         cfg_json = json.dumps({"engine": ENGINE, "symbol": cfg.symbol, "barrier_pct": cfg.barrier_pct,
                                "max_hold_bars": cfg.max_hold_bars, "max_notional_usd": cfg.max_notional_usd,
-                               "predictive": asdict(pcfg)}, sort_keys=True)
+                               "predictive": asdict(pcfg), "controls": asdict(ccfg),
+                               "revalidation": asdict(rcfg)}, sort_keys=True)
         other = self.db.execute("SELECT symbol FROM config LIMIT 1").fetchone()
         if other and other["symbol"] != cfg.symbol:
             raise ValueError("one_symbol_per_paper_db")
         prior = self.db.execute("SELECT capital,cfg FROM config WHERE symbol=?", (cfg.symbol,)).fetchone()
-        if prior and (prior["capital"] != capital or prior["cfg"] != cfg_json):
+        self.upgraded = False
+        if prior and prior["capital"] != capital:
             raise ValueError("paper_book_config_changed_use_new_db")
+        if prior and prior["cfg"] != cfg_json:
+            # A book made before these settings existed keeps its model and ledger; any
+            # change to a setting it already had still requires a new DB.
+            if not _extends(json.loads(prior["cfg"]), json.loads(cfg_json)):
+                raise ValueError("paper_book_config_changed_use_new_db")
+            self.db.execute("UPDATE config SET cfg=? WHERE symbol=?", (cfg_json, cfg.symbol))
+            self.upgraded = True
         self.db.execute("INSERT OR IGNORE INTO config VALUES (?,?,?)", (cfg.symbol, capital, cfg_json))
         self.db.execute("INSERT OR IGNORE INTO model(symbol,state,last_bar_ms) VALUES (?,?,NULL)",
                         (cfg.symbol, json.dumps(ModelState.initial(pcfg).to_dict())))
         self.db.commit()
-        self.cfg, self.pcfg, self.capital = cfg, pcfg, capital
+        self.cfg, self.pcfg, self.ccfg, self.rcfg, self.capital = cfg, pcfg, ccfg, rcfg, capital
         self.friction = total_friction_pct(cfg)
 
     # ------------------------------------------------------------------ state
@@ -102,12 +135,18 @@ class PredictiveBook:
     def model_state(self) -> ModelState:
         return self._load_model()[0]
 
+    def active_pcfg(self) -> PredictiveConfig:
+        """Startup settings with any learning settings a passed re-validation swapped in."""
+        row = self.db.execute("SELECT params FROM active_params WHERE symbol=?", (self.cfg.symbol,)).fetchone()
+        return replace(self.pcfg, **json.loads(row["params"])).validate() if row else self.pcfg
+
     # --------------------------------------------------------------- learning
     def _learn(self, frame: MarketFrame) -> dict:
         """Run every newly closed bar through sense -> resolve -> forget -> predict, in time order."""
         state, last_bar = self._load_model()
+        pcfg = self.active_pcfg()
         closes, n = frame.closes, len(frame.closes)
-        start = self.pcfg.lookback + 2
+        start = pcfg.lookback + 2
         stats = {"bars_processed": 0, "resolved_now": 0, "voided": 0, "gap": False}
         sensory = None
 
@@ -133,7 +172,7 @@ class PredictiveBook:
         for t in range(first, n):
             bar = bar_end(t)
             history = closes[:t + 1]
-            sensory = sensory_step(state, history, self.pcfg)
+            sensory = sensory_step(state, history, pcfg)
             pending = self.db.execute("SELECT * FROM predictions WHERE symbol=? AND status='PENDING' AND bar_ms<? ORDER BY bar_ms",
                                       (self.cfg.symbol, bar)).fetchall()
             for row in pending:
@@ -143,15 +182,15 @@ class PredictiveBook:
                 if outcome is None:
                     continue
                 res = resolve(state, json.loads(row["features"]), row["p_base"], row["p_model"], outcome,
-                              weight=1.0 / max(1, elapsed))
+                              weight=1.0 / max(1, elapsed), regime=row["regime"])
                 self.db.execute("UPDATE predictions SET status='RESOLVED',outcome=?,resolved_bar_ms=?,p_at_update=?,surprise_model=?,surprise_base=?,error=? WHERE symbol=? AND bar_ms=?",
                                 (outcome, bar, res.p_now, res.surprise_model, res.surprise_base, res.error,
                                  self.cfg.symbol, row["bar_ms"]))
                 stats["resolved_now"] += 1
-            forget(state, self.pcfg)
+            forget(state, pcfg)
             live = t == n - 1
             funding = frame.funding_rate if live else 0.0
-            pred = predict(state, history, funding_rate=funding, lookback=self.pcfg.lookback)
+            pred = predict(state, history, funding_rate=funding, lookback=pcfg.lookback)
             self.db.execute("INSERT OR IGNORE INTO predictions (symbol,bar_ms,source,entry_close,features,p_base,p_model,p_point,logit_sd,p_sd,regime,funding_rate,status,decision) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'PENDING',?)",
                             (self.cfg.symbol, bar, "live" if live else "replay", closes[t], json.dumps(pred.features),
                              pred.p_base, pred.p_model, pred.p_point, pred.logit_sd, pred.p_sd, pred.regime,
@@ -163,7 +202,7 @@ class PredictiveBook:
         return stats
 
     def scoreboard(self, window: int = ROLLING_WINDOW) -> dict:
-        rows = self.db.execute("SELECT surprise_model,surprise_base,outcome,p_model FROM predictions WHERE symbol=? AND status='RESOLVED' ORDER BY resolved_bar_ms DESC, bar_ms DESC LIMIT ?",
+        rows = self.db.execute("SELECT surprise_model,surprise_base,outcome,p_model,p_base FROM predictions WHERE symbol=? AND status='RESOLVED' ORDER BY resolved_bar_ms DESC, bar_ms DESC LIMIT ?",
                                (self.cfg.symbol, window)).fetchall()
         total = self.db.execute("SELECT COUNT(*) FROM predictions WHERE symbol=? AND status='RESOLVED'",
                                 (self.cfg.symbol,)).fetchone()[0]
@@ -173,10 +212,117 @@ class PredictiveBook:
         model = sum(r["surprise_model"] for r in rows) / k
         base = sum(r["surprise_base"] for r in rows) / k
         brier = sum((r["outcome"] - r["p_model"]) ** 2 for r in rows) / k
+        brier_base = sum((r["outcome"] - r["p_base"]) ** 2 for r in rows) / k
         return {"resolved_total": total, "rolling_n": k,
                 "rolling_surprise_model": round(model, 6), "rolling_surprise_base": round(base, 6),
                 "rolling_surprise_coin": round(LN2, 6), "rolling_brier_model": round(brier, 6),
+                "rolling_brier_base": round(brier_base, 6),
                 "model_beats_coin": model < LN2, "model_beats_base": model < base}
+
+    # ------------------------------------------------- offline re-validation
+    def _store_bars(self, frame: MarketFrame) -> None:
+        n = len(frame.closes)
+        self.db.executemany("INSERT OR REPLACE INTO bars VALUES (?,?,?)",
+                            [(self.cfg.symbol, frame.closed_bar_ms - (n - 1 - k) * HOUR_MS, c)
+                             for k, c in enumerate(frame.closes)])
+        keep = 2 * self.rcfg.max_history
+        self.db.execute("DELETE FROM bars WHERE symbol=? AND bar_ms<?",
+                        (self.cfg.symbol, frame.closed_bar_ms - keep * HOUR_MS))
+
+    def stored_history(self) -> list[float]:
+        """Newest contiguous run of stored closes, oldest first, at most max_history bars."""
+        rows = self.db.execute("SELECT bar_ms,close FROM bars WHERE symbol=? ORDER BY bar_ms DESC LIMIT ?",
+                               (self.cfg.symbol, self.rcfg.max_history)).fetchall()
+        run: list[float] = []
+        prev = None
+        for row in rows:
+            if prev is not None and prev - row["bar_ms"] != HOUR_MS:
+                break
+            run.append(row["close"])
+            prev = row["bar_ms"]
+        return run[::-1]
+
+    def _maybe_revalidate(self, frame: MarketFrame) -> dict:
+        if not self.rcfg.enabled:
+            return {"status": "disabled"}
+        last = self.db.execute("SELECT MAX(bar_ms) FROM revalidations WHERE symbol=?", (self.cfg.symbol,)).fetchone()[0]
+        due = None if last is None else last + self.rcfg.every_bars * HOUR_MS
+        if due is not None and frame.closed_bar_ms < due:
+            return {"status": "not_due", "next_due_bar_ms": due}
+        closes = self.stored_history()
+        if len(closes) < self.rcfg.min_history:
+            return {"status": "waiting_history", "history_bars": len(closes), "needed": self.rcfg.min_history}
+        report, new_state, new_cfg = revalidate(closes, self.active_pcfg(), self.rcfg,
+                                                barrier_pct=self.cfg.barrier_pct,
+                                                max_hold_bars=self.cfg.max_hold_bars)
+        self.db.execute("INSERT OR REPLACE INTO revalidations VALUES (?,?,?,?)",
+                        (self.cfg.symbol, frame.closed_bar_ms, report.status, json.dumps(report.to_dict(), sort_keys=True)))
+        if report.status == "swap" and new_state is not None and new_cfg is not None:
+            # The replayed state learned from the same past bars under the new settings,
+            # so it replaces the live belief; pending forecasts resolve into it as usual.
+            self.db.execute("UPDATE model SET state=? WHERE symbol=?", (json.dumps(new_state.to_dict()), self.cfg.symbol))
+            self.db.execute("INSERT OR REPLACE INTO active_params VALUES (?,?,?)",
+                            (self.cfg.symbol, json.dumps(params_of(new_cfg), sort_keys=True), frame.closed_bar_ms))
+        return {"status": report.status, "reason": report.reason, "bars": report.bars, "samples": report.samples,
+                "chosen": report.chosen, "oos_select": report.oos_select, "oos_current": report.oos_current}
+
+    # ---------------------------------------------------------- guardrails
+    def _resolved_window(self, limit: int, regime: str | None = None) -> list[tuple[int, float, float]]:
+        sql = "SELECT outcome,p_model,p_base FROM predictions WHERE symbol=? AND status='RESOLVED'"
+        args: list = [self.cfg.symbol]
+        if regime is not None:
+            sql += " AND regime=?"
+            args.append(regime)
+        sql += " ORDER BY resolved_bar_ms DESC, bar_ms DESC LIMIT ?"
+        args.append(limit)
+        return [(r["outcome"], r["p_model"], r["p_base"]) for r in self.db.execute(sql, args)]
+
+    def _day_row(self, now_ms: int, equity: float) -> sqlite3.Row:
+        day = utc_day(now_ms)
+        self.db.execute("INSERT OR IGNORE INTO days(symbol,day,start_equity) VALUES (?,?,?)",
+                        (self.cfg.symbol, day, equity))
+        return self.db.execute("SELECT * FROM days WHERE symbol=? AND day=?", (self.cfg.symbol, day)).fetchone()
+
+    def _controls(self, pred_row: sqlite3.Row, frame: MarketFrame, now_ms: int, day_tripped: bool) -> dict:
+        """Evaluate every entry gate; the first one that blocks wins."""
+        ccfg = self.ccfg
+        row = self.db.execute("SELECT state FROM controls WHERE symbol=?", (self.cfg.symbol,)).fetchone()
+        saved = json.loads(row["state"]) if row else {"alpha_paused": False, "changed_bar_ms": None}
+        watch = alpha_watch(brier_window(self._resolved_window(ccfg.watch_window)), saved["alpha_paused"], ccfg)
+        if watch.changed or row is None:
+            saved = {"alpha_paused": watch.paused,
+                     "changed_bar_ms": frame.closed_bar_ms if watch.changed else saved.get("changed_bar_ms")}
+            self.db.execute("INSERT OR REPLACE INTO controls VALUES (?,?)", (self.cfg.symbol, json.dumps(saved)))
+        regime = pred_row["regime"]
+        rwin = brier_window(self._resolved_window(ccfg.regime_window, regime))
+        regime_block = regime_blocked(rwin, ccfg)
+        closed = self.db.execute("SELECT net_pnl,exit_ms FROM trades WHERE symbol=? AND status='CLOSED' ORDER BY exit_ms DESC, id DESC LIMIT ?",
+                                 (self.cfg.symbol, ccfg.max_consecutive_losses + 1)).fetchall()
+        streak = loss_streak([r["net_pnl"] for r in closed])
+        last_exit = closed[0]["exit_ms"] if closed else None
+        streak_block = loss_streak_blocked(streak, last_exit, now_ms, ccfg)
+        block = None
+        if day_tripped:
+            block = "daily_loss_limit"
+        elif streak_block:
+            block = "loss_streak_cooldown"
+        elif watch.paused:
+            block = "alpha_decay_pause"
+        elif regime_block:
+            block = "regime_sit_out:" + regime
+        win = watch.window
+        return {
+            "block": block,
+            "alpha_paused": watch.paused, "alpha_reason": watch.reason,
+            "alpha_since_bar_ms": saved.get("changed_bar_ms") if watch.paused else None,
+            "watch_n": win.n if win else 0, "watch_brier_model": win.model if win else None,
+            "watch_brier_reference": win.reference if win else None, "watch_skill": win.skill if win else None,
+            "regime": regime, "regime_blocked": regime_block, "regime_n": rwin.n if rwin else 0,
+            "regime_brier_model": rwin.model if rwin else None,
+            "regime_brier_reference": rwin.reference if rwin else None,
+            "loss_streak": streak, "loss_streak_blocked": streak_block,
+            "daily_loss_tripped": day_tripped,
+        }
 
     # ---------------------------------------------------------------- trading
     def _unrealized(self, trade: sqlite3.Row, frame: MarketFrame) -> float:
@@ -193,6 +339,13 @@ class PredictiveBook:
                         (now_ms, price, reason, pnl, pnl - trade["expected_net_pnl"], trade["id"]))
         return pnl
 
+    def _open_trade(self) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM trades WHERE symbol=? AND status='OPEN'", (self.cfg.symbol,)).fetchone()
+
+    def _realized(self) -> float:
+        return self.db.execute("SELECT COALESCE(SUM(net_pnl),0) FROM trades WHERE symbol=? AND status='CLOSED'",
+                               (self.cfg.symbol,)).fetchone()[0]
+
     def tick(self, frame: MarketFrame, now_ms: int) -> dict:
         frame.validate(now_ms)
         if frame.symbol != self.cfg.symbol:
@@ -202,12 +355,15 @@ class PredictiveBook:
             if self.halted():
                 raise RuntimeError("paper_book_halted")
             learning = self._learn(frame)
+            self._store_bars(frame)
+            revalidation = self._maybe_revalidate(frame)
             state, _ = self._load_model()
             pred_row = self.db.execute("SELECT * FROM predictions WHERE symbol=? AND bar_ms=?",
                                        (self.cfg.symbol, frame.closed_bar_ms)).fetchone()
             if pred_row is None:
                 raise ValueError("insufficient_history_for_prediction")
-            trade = self.db.execute("SELECT * FROM trades WHERE symbol=? AND status='OPEN'", (self.cfg.symbol,)).fetchone()
+            trade = self._open_trade()
+            had_trade = trade is not None
             decision = None
             action, reason = ("HOLD" if trade else "WAIT"), ""
             if trade:
@@ -222,13 +378,36 @@ class PredictiveBook:
                 if reason:
                     self._exit(trade, frame, now_ms, reason)
                     action, trade = "CLOSE", None
+            # Daily loss kill switch: realized + unrealized since the day's first tick.
+            realized = self._realized()
+            unrealized = self._unrealized(trade, frame) if trade else 0.0
+            equity = self.capital + realized + unrealized
+            day = self._day_row(now_ms, equity)
+            tripped = bool(day["tripped"])
+            if not tripped and daily_loss_breached(equity, day["start_equity"], self.capital, self.ccfg):
+                tripped = True
+                self.db.execute("UPDATE days SET tripped=1 WHERE symbol=? AND day=?", (self.cfg.symbol, day["day"]))
+                if trade:
+                    self._exit(trade, frame, now_ms, "daily_loss_limit")
+                    trade = None
+                    action, reason = "CLOSE", "daily_loss_limit"
+                elif not reason:
+                    reason = "daily_loss_limit"
+            controls = self._controls(pred_row, frame, now_ms, tripped)
+            if had_trade:
                 if pred_row["decision"] is None:
                     self._mark_decision(frame, "position_open")
             elif pred_row["decision"] is not None:
-                reason = "bar_already_evaluated"
+                reason = reason or "bar_already_evaluated"
+            elif state.resolved < self.active_pcfg().min_resolved:
+                reason = "model_still_learning"  # nothing to guard yet: the model may not act at all
+                self._mark_decision(frame, reason)
+            elif controls["block"]:
+                reason = controls["block"]
+                self._mark_decision(frame, reason)
             else:
                 pred = _prediction_from_row(pred_row)
-                decision = decide(state, pred, self.pcfg, barrier_pct=self.cfg.barrier_pct,
+                decision = decide(state, pred, self.active_pcfg(), barrier_pct=self.cfg.barrier_pct,
                                   friction_pct=self.friction)
                 reason = decision.reason
                 if decision.action != "flat":
@@ -245,9 +424,8 @@ class PredictiveBook:
                                          notional * decision.expected_return))
                         action = "OPEN"
                 self._mark_decision(frame, decision.action if action == "OPEN" else reason)
-            trade = self.db.execute("SELECT * FROM trades WHERE symbol=? AND status='OPEN'", (self.cfg.symbol,)).fetchone()
-            realized = self.db.execute("SELECT COALESCE(SUM(net_pnl),0) FROM trades WHERE symbol=? AND status='CLOSED'",
-                                       (self.cfg.symbol,)).fetchone()[0]
+            trade = self._open_trade()
+            realized = self._realized()
             unrealized = self._unrealized(trade, frame) if trade else 0.0
             if drawdown_triggered(self.capital + realized + unrealized, self.capital):
                 if trade:
@@ -256,6 +434,8 @@ class PredictiveBook:
                     action, reason = "HALT_CLOSE", "drawdown_5pct"
                 self.db.execute("INSERT OR IGNORE INTO halt VALUES (?, 'drawdown_5pct')", (self.cfg.symbol,))
             sensory = self.db.execute("SELECT last_sensory FROM model WHERE symbol=?", (self.cfg.symbol,)).fetchone()[0]
+            state, _ = self._load_model()
+            equity = self.capital + realized + unrealized
             record = {
                 "mode": MODE, "engine": ENGINE, "action": action, "reason": reason,
                 "symbol": self.cfg.symbol, "bar_ms": frame.closed_bar_ms, "observed_ms": now_ms,
@@ -265,10 +445,14 @@ class PredictiveBook:
                 "logit_sd": pred_row["logit_sd"], "regime": pred_row["regime"],
                 "weights": dict(zip(FEATURES, (round(w, 4) for w in state.weights))),
                 "precision": dict(zip(FEATURES, (round(q, 2) for q in state.precision))),
+                "regime_offset": {r: round(v, 4) for r, v in state.regime_offset.items()},
                 "sensory": json.loads(sensory) if sensory else None,
-                "z2_ewma": round(state.z2_ewma, 4), "volatility_shock": volatility_shock(state, self.pcfg),
+                "z2_ewma": round(state.z2_ewma, 4), "volatility_shock": volatility_shock(state, self.active_pcfg()),
                 "learning": learning, **self.scoreboard(),
-                "equity_est_usd": round(self.capital + realized + unrealized, 4),
+                "controls": controls, "revalidation": revalidation, "active_params": params_of(self.active_pcfg()),
+                "day": {"day": day["day"], "start_equity_usd": round(day["start_equity"], 4),
+                        "pnl_today_usd": round(equity - day["start_equity"], 4)},
+                "equity_est_usd": round(equity, 4),
                 "realized_est_usd": round(realized, 4), "unrealized_est_usd": round(unrealized, 4),
                 "open": bool(trade), "open_side": trade["side"] if trade else None,
                 "halted": self.halted(),
@@ -302,6 +486,16 @@ def main(argv: list[str] | None = None) -> int:
                         help="weight of belief uncertainty in expected free energy")
     parser.add_argument("--min-resolved", type=int, default=30,
                         help="resolved forecasts required before the model may act")
+    parser.add_argument("--daily-loss-pct", type=float, default=0.02,
+                        help="kill switch: close and stop entries for the UTC day at this loss of capital")
+    parser.add_argument("--max-loss-streak", type=int, default=3,
+                        help="kill switch: losing trades in a row before entries freeze")
+    parser.add_argument("--loss-cooldown-bars", type=int, default=24,
+                        help="hours entries stay frozen after the losing streak")
+    parser.add_argument("--revalidate-every", type=int, default=24,
+                        help="bars between offline walk-forward re-validations")
+    parser.add_argument("--no-revalidation", action="store_true",
+                        help="never swap learning settings (guardrails and alpha watch still run)")
     parser.add_argument("--interval", type=int, default=30, help="poll seconds, minimum 15")
     parser.add_argument("--db", type=Path, default=Path(".paper/predictive_barrier.sqlite3"))
     parser.add_argument("--log", type=Path, default=Path(".paper/predictive-barrier.jsonl"),
@@ -313,7 +507,10 @@ def main(argv: list[str] | None = None) -> int:
     cfg = BarrierConfig(symbol=args.symbol, barrier_pct=args.barrier_pct, max_notional_usd=args.max_notional)
     try:
         pcfg = PredictiveConfig(ambiguity_k=args.ambiguity_k, min_resolved=args.min_resolved)
-        book = PredictiveBook(args.db, cfg, args.capital, pcfg)
+        ccfg = ControlConfig(daily_loss_limit_pct=args.daily_loss_pct, max_consecutive_losses=args.max_loss_streak,
+                             loss_streak_cooldown_bars=args.loss_cooldown_bars)
+        rcfg = RevalidationConfig(enabled=not args.no_revalidation, every_bars=args.revalidate_every)
+        book = PredictiveBook(args.db, cfg, args.capital, pcfg, ccfg, rcfg)
     except ValueError as exc:
         parser.error(str(exc))
     logger = make_record_logger(args.log)
