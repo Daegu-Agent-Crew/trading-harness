@@ -2,7 +2,7 @@
 
 > **상태: 실제 데이터로 검증 완료 — 7개 변형 전부 탈락, 통과 0개 (2026-12-14).** Binance USD-M 선물 월별 공개 아카이브(`data.binance.vision`, SHA-256 검증)로 2021-01 ~ 2026-11 BTCUSDT·ETHUSDT 1시간봉·펀딩비를 받아 실제로 돌린 결과, 사전등록 기준(거래 100건 이상·거래당 평균 순수익 > 0·단측 p < 0.0071·BTC와 ETH 각각 플러스·표본 밖 연도의 60% 이상 플러스)을 넘은 변형이 하나도 없었다. 어떤 변형도 왕복 비용 21bp를 넘는 비용 전 총엣지를 만들지 못했다. 3b(모델+쏠림 회피)만 순수익 +5.38bp였으나 t=0.36, ETH −0.54bp로 유의성·양심볼 조건에서 탈락했다. 결과는 [report.md](runner-ideas/report.md)·[SUMMARY-ko.md](runner-ideas/SUMMARY-ko.md)·[report.json](runner-ideas/report.json)에 아카이브했고, 결과를 본 뒤 임계값·시간대·특징은 바꾸지 않았다(바꾸면 그건 증거가 아니라 새 가설이다). 실행 로그와 원본 CSV(`data/history/`)는 git에 올리지 않았다.
 
-예측 러너(`scripts/run_predictive_barrier_paper.py`)에 붙일 수 있는 세 아이디어가 **수수료·슬리피지·펀딩비를 빼고도, 학습에 쓰지 않은 구간에서** 돈을 버는지 확인하는 오프라인 연구 도구다. 실주문·API 키·계좌와 무관하다. 규칙과 통과 기준은 [RUNNER-IDEAS-PREREG.md](RUNNER-IDEAS-PREREG.md)에 미리 고정했다.
+예측 러너(`scripts/run_predictive_barrier_paper.py`)에 붙일 수 있는 세 아이디어가 **수수료·슬리피지·펀딩비를 빼고도, 학습에 쓰지 않은 구간에서** 돈을 버는지 확인하는 오프라인 연구 도구다. 실주문·API 키·계좌와 무관하다. 규칙과 통과 기준은 [RUNNER-IDEAS-PREREG.md](RUNNER-IDEAS-PREREG.md)에 미리 고정했다. 1차 결과 뒤에 따로 사전등록한 2차 실행(6개 변형, 통과 0개)은 문서 끝 "2차 사전등록(v2)" 절에 있다.
 
 ## 파일
 
@@ -75,3 +75,12 @@ python scripts/backtest_runner_ideas.py --out reports/runner-ideas
 - 슬리피지는 고정값이다. 급변 구간의 실제 체결은 더 나쁠 수 있다.
 - 돌파 신호는 추세 구간에서 연달아 나와 학습 사건끼리 겹친다. 2b의 학습 표본 수는 실제 독립 표본보다 많아 보인다.
 - 펀딩 정산 시각 바로 그 시점에 진입하면 그 정산은 내지 않는 것으로, 청산하면 내는 것으로 계산한다.
+
+## 2차 사전등록(v2) — 비용·보유기간 축과 펀딩 극단 (6개 변형, 통과 0개)
+
+1차 결과가 남긴 두 교훈만 따로 검증한 2차 실행이다: (1) 어떤 변형도 왕복 21bp를 넘는 비용 전 엣지를 만들지 못했다, (2) 펀딩 z 극단 뒤 24시간 수익률이 양쪽 모두 플러스였다(z≤−2 +60.4bp, z≥2 +41.3bp). 장벽·보유기간을 ±3.5%·72봉으로 넓히고 테이커 21bp·메이커 8bp(상한선)를 함께 보며, 극단 이후 방향이 역발상인지 롱 편향인지 모멘텀 추종인지를 본다.
+
+규칙은 결과를 보기 전에 [RUNNER-IDEAS-PREREG-V2.md](RUNNER-IDEAS-PREREG-V2.md)에 고정했고, 결과는 [runner-ideas-v2/SUMMARY-ko.md](runner-ideas-v2/SUMMARY-ko.md)·[report.md](runner-ideas-v2/report.md)·[report.json](runner-ideas-v2/report.json)에 아카이브했다. **6개 변형 전부 사전 기준(거래 100건 이상·거래당 평균 > 0·p < 0.0083·BTC와 ETH 각각 플러스·연도 60% 이상)을 넘지 못했다.** 펀딩 극단에서 무조건 롱(V2-2a)만 점추정 +16.78bp(t=0.92, p=0.18, 466건)로 21bp 비용을 넘는 방향이었으나 유의성 없음.
+
+- 코드: `strategies/proper_barrier/idea_backtest_v2.py`, `scripts/backtest_runner_ideas_v2.py`, `tests/test_runner_idea_backtest_v2.py`(10개 테스트). 1차 엔진(`idea_backtest.py`)을 import해 쓰고 1차 파일은 수정하지 않는다.
+- 실행(1차 CSV 재사용): `python scripts/backtest_runner_ideas_v2.py --data data/history --out reports/runner-ideas-v2`
