@@ -84,3 +84,23 @@ python scripts/backtest_runner_ideas.py --out reports/runner-ideas
 
 - 코드: `strategies/proper_barrier/idea_backtest_v2.py`, `scripts/backtest_runner_ideas_v2.py`, `tests/test_runner_idea_backtest_v2.py`(10개 테스트). 1차 엔진(`idea_backtest.py`)을 import해 쓰고 1차 파일은 수정하지 않는다.
 - 실행(1차 CSV 재사용): `python scripts/backtest_runner_ideas_v2.py --data data/history --out reports/runner-ideas-v2`
+
+## 3차 사전등록(v3) — 10종목 확장, 수급·청산 이벤트, 시장중립 펀딩 캐리 (7개 변형, 통과 0개)
+
+1·2차가 남긴 세 질문만 검증한 3차 실행이다: (1) V2-2a의 +16.78bp는 2종목 표본 때문인가, (2) 펀딩 극단 뒤 양쪽 다 플러스였는데 음수 극단과 양수 극단 중 어느 쪽이 실제로 돈이 되는가, (3) 방향을 맞히지 않고 펀딩비만 받는 시장중립 캐리가 21bp 회전비용을 넘는가.
+
+데이터를 10종목(BTC·ETH·SOL·BNB·XRP·DOGE·ADA·AVAX·LINK·LTC)으로 넓히고, 1시간봉의 `volume`·`taker_buy_volume`과 `data.binance.vision`의 `daily/metrics` 미결제약정(OI)을 더했다(OI 가용 시작: BTCUSDT 2020-09-01, 나머지 9종목 2021-12-01). 원본 CSV는 git에 넣지 않고 Release 에셋으로 보관한다: [Research Data v1](https://github.com/Daegu-Agent-Crew/trading-harness/releases/tag/research-data-v1) (`history-10symbols.tar.gz`, SHA-256 `746a3f70…0775be`).
+
+규칙은 결과를 보기 전에 [RUNNER-IDEAS-PREREG-V3.md](RUNNER-IDEAS-PREREG-V3.md)에 고정했고, 결과는 [runner-ideas-v3/SUMMARY-ko.md](runner-ideas-v3/SUMMARY-ko.md)·[report.md](runner-ideas-v3/report.md)·[report.json](runner-ideas-v3/report.json)에 아카이브했다. **7개 변형 전부 사전 기준(관측 100건 이상·평균 순손익 > 0·단측 p < 0.007143·10종목 중 6종목 이상 플러스·연도 60% 이상)을 넘지 못했다.**
+
+| 변형 | OOS 관측 | 평균 순손익 | 판정 |
+|---|---:|---:|---|
+| V3-1a `\|z\|≥2` 펀딩 극단 롱(10종목) | 3,022건 | −8.19bp (p 0.83) | FAIL |
+| V3-1b `z≤−2` 롱 / V3-1c `z≥2` 롱 | 2,281 / 743건 | −10.29 / −2.76bp | FAIL |
+| V3-2a 급락 + 테이커 매도 스파이크 롱 | 532건 | −27.68bp | FAIL |
+| V3-2b OI 급감(청산) 롱 | 2,541건 | −22.64bp (t −2.55) | FAIL |
+| V3-3a 펀딩 캐리 8h / V3-3b 24h+밴드 | 5,384 / 1,794기간 | −6.48 / −7.03bp per 기간 | FAIL |
+
+- 핵심: V2-2a의 +16.78bp는 **10종목에서 −8.19bp로 뒤집혔다**(2종목 선택 편향). 양수 극단(`z≥2`) 뒤 72시간 기대수익은 +154.9bp로 음수 극단(+42.0bp)보다 크지만(차이 t −10.08), 21bp 비용과 보유 중 펀딩 −6.15bp를 빼면 −2.76bp로 사라진다. 캐리는 펀딩 스프레드 1.94bp/정산(가중 후 +0.49bp)에 회전비용 8.57bp가 붙어 **비용이 엣지의 4배**다(연 −52.3%, 샤프 −2.87).
+- 코드: `strategies/proper_barrier/idea_backtest_v3.py`, `scripts/backtest_runner_ideas_v3.py`, 데이터 수집 `scripts/fetch_open_interest.py`(+ `fetch_history.py --with-flow`), `tests/test_runner_idea_backtest_v3.py`(26개 테스트). 1·2차 엔진을 import해 쓰고 기존 파일의 규칙은 건드리지 않는다.
+- 실행: `python scripts/backtest_runner_ideas_v3.py --data data/history --out docs/runner-ideas-v3`
