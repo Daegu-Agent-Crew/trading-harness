@@ -90,6 +90,7 @@ Pre-registered test (N=7, Bonferroni alpha 0.007143): >= 100 observations, mean 
 
 - Close-bar exits only: a bar that touched +/-3.5% intrabar and came back is not captured.
 - One position per symbol, so overlapping events are skipped; event counts are not trade counts.
+- Extreme-split forward returns are sampled at every bar, so consecutive observations overlap and symbols move together: the reported t values overstate independence. The sign difference is large, but read those p values as indicative, not as independent-sample proof.
 - Binance funding timestamps carry a +2ms offset, so a trade entering exactly at a settlement pays it (~0.5bp per trade, does not change verdicts).
 - Carry leg P&L assumes both sides fill at the same close; no funding-timing slippage, no borrow limits, and the 10.5bp per unit traded is a taker assumption (a maker carry would be cheaper).
 - Results were read after the rules above were frozen; changing a threshold, barrier, hold, ranking rule or variant definition after seeing them makes that a new hypothesis, not evidence.
