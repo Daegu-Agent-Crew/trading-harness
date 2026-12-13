@@ -4,3 +4,5 @@ __pycache__/
 .paper/
 .state/
 HALT.lock
+data/history/
+reports/
