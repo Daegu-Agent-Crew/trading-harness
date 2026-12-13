@@ -168,6 +168,39 @@ def test_brier_report_interprets_negative_score_direction():
     assert "진입은 Brier와 별개" in judgment
 
 
+def test_two_hour_report_separates_predictive_ledger(tmp_path, monkeypatch):
+    import sqlite3
+    from scripts import report_proper_barrier_paper as report
+
+    db_path = tmp_path / "predictive.sqlite3"
+    with sqlite3.connect(db_path) as db:
+        db.execute("CREATE TABLE trades (status TEXT)")
+        db.executemany("INSERT INTO trades VALUES (?)", [("CLOSED",), ("OPEN",)])
+    monkeypatch.setattr(report, "PREDICTIVE_DB", db_path)
+    monkeypatch.setattr(report, "runner_pids", lambda *args: [123])
+    now_ms = 1_000_000
+    record = {"observed_ms": now_ms, "p_model": 0.56, "p_base": 0.54,
+              "equity_est_usd": 1002.0, "rolling_n": 50,
+              "rolling_brier_model": 0.24, "rolling_surprise_model": 0.67,
+              "rolling_surprise_base": 0.68, "rolling_surprise_coin": 0.693147}
+    lines = report.predictive_summary([record], now_ms)
+    assert "모델 상승확률 56.00%(기본 54.00%)" in lines[0]
+    assert "모의 거래 2건(열린 1)" in lines[1]
+    assert "기본·50% 양쪽보다 좋음" in lines[2]
+    record.update(rolling_surprise_model=0.72)
+    assert "기본·50% 양쪽보다 좋지 않음" in report.predictive_summary([record], now_ms)[2]
+
+
+def test_two_hour_report_marks_predictive_runner_stale(tmp_path, monkeypatch):
+    from scripts import report_proper_barrier_paper as report
+
+    monkeypatch.setattr(report, "PREDICTIVE_DB", tmp_path / "missing.db")
+    monkeypatch.setattr(report, "runner_pids", lambda *args: [])
+    lines = report.predictive_summary([], 1_000_000)
+    assert "중단/기록 지연" in lines[0]
+    assert "학습 성적: 해소된 예측이 없어" in lines[2]
+
+
 def test_discord_alert_strict_threshold_cooldown_and_restart(tmp_path):
     path = tmp_path / "book.db"
     cfg = BarrierConfig()
