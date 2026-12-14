@@ -4,8 +4,12 @@
 Public market data only: no keys, no account, no orders. Writes two plain CSVs per
 symbol into --out (default data/history, git-ignored):
 
-    {SYMBOL}_1h.csv       ts,open,high,low,close      (ts = bar open time, ms UTC)
+    {SYMBOL}_1h.csv       ts,open,high,low,close[,volume,taker_buy_volume]   (ts = bar open time, ms UTC)
     {SYMBOL}_funding.csv  ts,rate                     (ts = settlement time, ms UTC)
+
+--with-flow appends the exchange's base-asset volume and taker buy base volume to the bar
+file (archive source only). taker_buy_volume/volume is the taker buy share of the bar, so
+(volume - taker_buy_volume) is taker sell volume; the v3 event study needs it.
 
 Sources
   binance-archive  data.binance.vision monthly USD-M futures files, SHA-256 checked
@@ -15,6 +19,7 @@ Sources
 Usage:
   python scripts/fetch_history.py --start 2021-01 --end 2026-11
   python scripts/fetch_history.py --source bybit --symbols BTCUSDT --start 2023-01 --end 2026-11
+  python scripts/fetch_history.py --symbols BTCUSDT SOLUSDT --with-flow --start 2021-01 --end 2026-11
 """
 from __future__ import annotations
 
@@ -74,8 +79,12 @@ def _is_number(text: str) -> bool:
         return False
 
 
-def parse_binance_klines(text: str) -> list[tuple[int, float, float, float, float]]:
-    """Archive kline CSV, with or without the header row that newer files carry."""
+def parse_binance_klines(text: str, with_flow: bool = False) -> list[tuple]:
+    """Archive kline CSV, with or without the header row that newer files carry.
+
+    with_flow adds (volume, taker_buy_base) from columns 5 and 9 of the archive layout:
+    open_time,open,high,low,close,volume,close_time,quote_volume,count,taker_buy_base,...
+    """
     rows = []
     for row in csv.reader(io.StringIO(text)):
         if not row or not _is_number(row[0]):
@@ -83,7 +92,13 @@ def parse_binance_klines(text: str) -> list[tuple[int, float, float, float, floa
         ts = int(row[0])
         if ts > 10 ** 14:  # a few archive months are in microseconds
             ts //= 1000
-        rows.append((ts, float(row[1]), float(row[2]), float(row[3]), float(row[4])))
+        if with_flow:
+            if len(row) < 10 or not (_is_number(row[5]) and _is_number(row[9])):
+                raise ValueError("flow_columns_missing")
+            rows.append((ts, float(row[1]), float(row[2]), float(row[3]), float(row[4]),
+                         float(row[5]), float(row[9])))
+        else:
+            rows.append((ts, float(row[1]), float(row[2]), float(row[3]), float(row[4])))
     return rows
 
 
@@ -109,12 +124,13 @@ def _archive_file(url: str) -> str:
         return zf.read(names[0]).decode()
 
 
-def fetch_binance_archive(symbol: str, start: str, end: str) -> tuple[list, list]:
+def fetch_binance_archive(symbol: str, start: str, end: str, with_flow: bool = False) -> tuple[list, list]:
     bars: list = []
     funding: list = []
     for month in months(start, end):
         try:
-            bars += parse_binance_klines(_archive_file(f"{ARCHIVE}/klines/{symbol}/1h/{symbol}-1h-{month}.zip"))
+            bars += parse_binance_klines(_archive_file(f"{ARCHIVE}/klines/{symbol}/1h/{symbol}-1h-{month}.zip"),
+                                         with_flow=with_flow)
         except urllib.error.HTTPError as exc:
             print(f"  {symbol} klines {month}: HTTP {exc.code}, skipped", file=sys.stderr)
         try:
@@ -174,19 +190,24 @@ def fetch_bybit(symbol: str, start: str, end: str) -> tuple[list, list]:
 
 
 def write(out: Path, symbol: str, bars: list, funding: list) -> None:
+    """Write both CSVs through temp files, so a failed download never truncates a good file."""
     out.mkdir(parents=True, exist_ok=True)
     bars = sorted({b[0]: b for b in bars}.values())
     funding = sorted(dict(funding).items())
-    with open(out / f"{symbol}_1h.csv", "w", newline="") as fh:
-        w = csv.writer(fh)
-        w.writerow(["ts", "open", "high", "low", "close"])
-        w.writerows(bars)
-    with open(out / f"{symbol}_funding.csv", "w", newline="") as fh:
-        w = csv.writer(fh)
-        w.writerow(["ts", "rate"])
-        w.writerows(funding)
+    flow = bool(bars) and len(bars[0]) == 7
+    if flow and any(len(b) != 7 for b in bars):
+        raise ValueError(f"{symbol}: mixed bar widths (flow columns present in some months only)")
+    header = ["ts", "open", "high", "low", "close"] + (["volume", "taker_buy_volume"] if flow else [])
+    for name, head, rows in ((f"{symbol}_1h.csv", header, bars), (f"{symbol}_funding.csv", ["ts", "rate"], funding)):
+        tmp = out / (name + ".tmp")
+        with open(tmp, "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(head)
+            w.writerows(rows)
+        tmp.replace(out / name)
     gaps = sum(1 for a, b in zip(bars, bars[1:]) if b[0] - a[0] != HOUR_MS)
-    print(f"{symbol}: {len(bars)} bars ({gaps} gaps), {len(funding)} funding settlements -> {out}")
+    cols = "bar+flow" if flow else "bar"
+    print(f"{symbol}: {len(bars)} bars ({cols}, {gaps} gaps), {len(funding)} funding settlements -> {out}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -196,10 +217,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--start", default="2021-01", help="first month, YYYY-MM")
     ap.add_argument("--end", default="2026-11", help="last full month, YYYY-MM")
     ap.add_argument("--out", type=Path, default=Path("data/history"))
+    ap.add_argument("--with-flow", action="store_true",
+                    help="also store volume and taker_buy_volume (archive source only)")
     args = ap.parse_args(argv)
+    if args.with_flow and args.source != "binance-archive":
+        ap.error("--with-flow needs --source binance-archive (Bybit klines carry no taker split)")
     fetch = fetch_binance_archive if args.source == "binance-archive" else fetch_bybit
     for symbol in args.symbols:
-        bars, funding = fetch(symbol, args.start, args.end)
+        bars, funding = (fetch(symbol, args.start, args.end, with_flow=args.with_flow)
+                         if args.with_flow else fetch(symbol, args.start, args.end))
         if not bars:
             print(f"{symbol}: no bars downloaded", file=sys.stderr)
             return 1
