@@ -123,6 +123,13 @@ def predictive_summary(recent: list[dict], now_ms: int) -> list[str]:
 
 
 def main() -> None:
+    if __package__:
+        from .ensure_barrier_papers import ensure_all
+    else:
+        from ensure_barrier_papers import ensure_all
+
+    for line in ensure_all():
+        print(line)
     now_ms = int(time.time() * 1000)
     recent = [r for r in records() if isinstance(r.get("observed_ms"), int)
               and now_ms - WINDOW_MS <= r["observed_ms"] <= now_ms]
